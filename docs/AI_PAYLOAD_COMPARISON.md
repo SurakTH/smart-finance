@@ -1,5 +1,7 @@
 # ผลวัด AI payload หลัง audit
 
+> บันทึกการวัดย้อนหลังสำหรับสอง revision ด้านล่าง ดู [ผลประเมิน Qwen จาก provider จริง](SMALL_MODELS.md) สำหรับตัวเลข token และเวลาในรอบหลัง
+
 Baseline: commit `0feca1b` · branch ทดลอง: `fix/ai-grounding-and-context`
 
 วัดคำสั่งและ schema จาก source ทั้งสองเวอร์ชันด้วย workspace สมมติเดียวกัน ใช้ UTF-8 bytes ไม่ใช่ tokenizer ของ Qwen และไม่ใช่ยอดเรียกเก็บ ไม่มีการเรียก API จริงเพื่อวัดรอบนี้

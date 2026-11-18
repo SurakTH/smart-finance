@@ -35,6 +35,9 @@ while retaining their existing IDs, routing order, parameters and usage history.
 Legacy per-model connection settings remain compatible. The migration preserves
 old connections separately rather than merging secrets based on a matching URL.
 
+Custom compatible connections accept a base URL or a full URL ending in
+`/chat/completions`. Ollama accepts a base URL per connection.
+
 Probe history remains session-only; persistent health history tied to configuration
 versions is still pending. A connection edit must not be interpreted as a fresh
 successful probe of every linked model.

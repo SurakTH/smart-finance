@@ -2,9 +2,9 @@
 
 ```mermaid
 flowchart LR
-  Browser[Thai Next.js UI] --> Caddy
-  Caddy --> API[FastAPI]
-  Caddy --> Web[Next standalone]
+  Browser[Thai Next.js UI] --> Gateway[Caddy or Nginx]
+  Gateway --> API[FastAPI]
+  Gateway --> Web[Next.js standalone]
   API --> PG[(PostgreSQL)]
   API --> Redis[(Redis wakeups / login limits)]
   Worker --> PG

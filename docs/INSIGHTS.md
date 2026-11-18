@@ -15,6 +15,12 @@ No provider calls, credentials, migration, new server environment variables, or 
 
 Design references: [YNAB spending and income/expense reports](https://www.ynab.com/blog/ynab-reports-and-data), [Actual Budget reports](https://actualbudget.org/docs/reports/). The interface adopts progressive detail and drilldown, without reproducing their UI or requiring budget terminology.
 
-## วันนี้
+## ช่วงวันแบบเลือกเร็ว
 
-ปุ่ม **วันนี้** เลือกวันเริ่มและสิ้นสุดเป็นวันเดียวกันตามเขตเวลา `Asia/Bangkok` เปรียบเทียบกับเมื่อวาน (หนึ่งวันเท่ากัน) และยังใช้ตัวกรองบัญชี/หมวดหรือเปิดรายการต้นทางได้ ตัวเลขมาจากฐานข้อมูลโดยไม่เรียก AI
+ช่วงวันอิงเขตเวลา `Asia/Bangkok` และนับรวมวันเริ่มกับวันสิ้นสุด
+
+- **วันนี้** ดูวันนี้วันเดียว เทียบกับเมื่อวาน
+- **เมื่อวาน** ดูเมื่อวานวันเดียว เทียบกับวันก่อนหน้า
+- **สัปดาห์นี้** ดูตั้งแต่วันจันทร์ถึงวันนี้ เทียบกับช่วงก่อนหน้าที่มีจำนวนวันเท่ากัน เช่น เมื่อเปิดดูวันพุธ ระบบเทียบจันทร์–พุธกับศุกร์–อาทิตย์ที่ผ่านมา
+
+ทุกช่วงใช้ตัวกรองบัญชีและหมวดได้ และเปิดรายการต้นทางจากยอดสรุปได้

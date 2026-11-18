@@ -52,3 +52,38 @@ test('default transaction controls leave room for real rows and retain advanced 
  await expect(page.getByLabel('วันเริ่มต้น')).toBeVisible();
  await expect(page.getByRole('button',{name:'ส่งออก CSV',exact:true})).toBeVisible();
 });
+
+test('yesterday and this week follow Bangkok dates across the Sunday–Monday boundary',async({page})=>{
+ await signIn(page);
+ // Sunday in UTC, but Monday just after midnight in Bangkok.
+ await page.clock.setFixedTime(new Date('2026-11-01T17:05:00Z'));
+ await page.goto('/insights');
+ await expect(page.getByRole('heading',{name:'วิเคราะห์',exact:true})).toBeVisible();
+
+ async function selectRange(label:string,start:string,end:string){
+  const responsePromise=page.waitForResponse(response=>{
+   const url=new URL(response.url());
+   return url.pathname.endsWith('/insights') &&
+    url.searchParams.get('start')===start && url.searchParams.get('end')===end;
+  });
+  const button=page.getByRole('button',{name:label,exact:true});
+  await button.click();
+  const response=await responsePromise;
+  expect(response.ok()).toBe(true);
+  await expect(button).toHaveAttribute('aria-pressed','true');
+  const link=page.locator('.insight-metrics').getByRole('link',{name:/ใช้ไปทั้งหมด/});
+  await expect(link).toHaveAttribute('href',new RegExp(`start=${start}&end=${end}`));
+  return response.json();
+ }
+
+ const yesterday=await selectRange('เมื่อวาน','2026-11-01','2026-11-01');
+ expect(yesterday.previous).toMatchObject({start:'2026-10-31',end:'2026-10-31'});
+ const monday=await selectRange('สัปดาห์นี้','2026-11-02','2026-11-02');
+ expect(monday.days).toBe(1);
+
+ await page.clock.setFixedTime(new Date('2026-11-08T16:59:00Z'));
+ const sunday=await selectRange('สัปดาห์นี้','2026-11-02','2026-11-08');
+ expect(sunday.days).toBe(7);
+ expect(sunday.previous).toMatchObject({start:'2026-10-26',end:'2026-11-01'});
+ await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+});

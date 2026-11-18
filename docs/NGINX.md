@@ -2,6 +2,8 @@
 
 แนะนำใช้ subdomain แยก เช่น `finance.example.com` โดย Nginx เดิมจัดการ HTTPS/certificate และส่งทุก path มาที่ gateway ของแอป `127.0.0.1:8080` บนเครื่องเดียวกัน ไม่ต้องแย่งพอร์ต 80/443 และไม่ต้องเปิด PostgreSQL/Redis/API ออกอินเทอร์เน็ต รุ่นนี้ยังไม่รองรับติดตั้งใต้ path อย่าง `/finance/`
 
+หากใช้ CI/CD ให้เลือก gateway ใน [คู่มือ CI/CD](CICD.md) และใช้ release ปัจจุบันจาก `current-commit` คำสั่ง Compose ด้านล่างใช้กับการติดตั้งที่ดูแลจาก source โดยตรง
+
 ## 1. ตั้งค่าแอป
 
 แก้ `.env` ของ Smart Finance (แทนโดเมนด้วยของจริง):

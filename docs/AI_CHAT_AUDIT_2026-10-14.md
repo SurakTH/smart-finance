@@ -1,5 +1,7 @@
 # AI Chat audit — 14 ตุลาคม 2026
 
+> รายงานย้อนหลังของ revision ที่ตรวจในวันนั้น สถาปัตยกรรมปัจจุบันอยู่ใน [AI Runtime](AI_RUNTIME.md) และผลตรวจรุ่นหลังอยู่ใน [Verification](VERIFICATION.md)
+
 ฐานโค้ด: `e528643` (`main`) ตรวจทั้งเว็บและ Telegram, runtime/tools, evidence renderer, context, confirmation, privacy, worker และ delivery ข้อมูลทดสอบทั้งหมดสังเคราะห์ ไม่ใช้สลิป/ประวัติเงินจริงหรือเรียก provider/Telegram จริง ไม่ตรวจ deployment หรือโมเดลบน Ubuntu ของผู้ใช้
 
 > สถานะหลัง audit: F1–F5 ได้รับการแก้ในรอบถัดมา ดู regression tests `test_ai_scope_regressions.py`, migration tests `test_telegram_delivery_migration.py` และผลล่าสุดใน VERIFICATION.md รายงานด้านล่างบันทึกอาการของฐานโค้ด e528643 ก่อนแก้

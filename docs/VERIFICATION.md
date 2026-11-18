@@ -1,5 +1,27 @@
 # ผลตรวจสอบ Smart Finance
 
+## GitHub Actions รอบ #63
+
+[รอบ #63](https://github.com/SurakTH/smart-finance/actions/runs/43055587511) วันที่ 11 พฤศจิกายน 2026 (เวลาไทย) ตรวจ commit `d9b43ce` บน `main`
+
+| การตรวจ | ผล |
+| --- | --- |
+| PostgreSQL และ migration | 1,020 เทสผ่าน พร้อมคำเตือน deprecation 1 รายการ |
+| TypeScript และ browser | TypeScript ผ่าน และ Playwright desktop/mobile ผ่าน 98 เทส |
+| สำรองและกู้คืน | ผ่านบนฐานข้อมูลทดสอบ |
+| Docker images | สร้างและเผยแพร่ AMD64 และ ARM64 สำเร็จ |
+| Deploy | runner ARM64 deploy สำเร็จ และ API/Web ผ่าน health check |
+
+ตัวเลขชุดนี้มาจาก log ของ commit ที่ระบุ การรัน CI ใช้ข้อมูลสมมติและ provider จำลอง ผลทดสอบโมเดลจริงดู [Small Models](SMALL_MODELS.md)
+
+## เดโม README
+
+ทดสอบใน Chrome กับ Docker Compose และฐานข้อมูลเดโมแยก จาก source commit `d9b43ce` เปิด Dashboard → แนบ [สลิปสมมติ](media/sample-receipt.png) พร้อมข้อความใน AI Inbox → กรอกยอด ฿125.00 วันที่ บัญชี และหมวดในหน้าตรวจร่าง → ยืนยัน พบรายการเพิ่มหนึ่งรายการในหน้ารายการเงิน และยอดรายจ่ายเปลี่ยนจาก ฿3,900.00 เป็น ฿4,025.00 ภาพใน README มาจากการรันนี้ ซึ่งใช้ demo fallback จึงไม่ได้วัด OCR ของโมเดล
+
+## บันทึกการทดสอบตามรุ่น
+
+ข้อความสถานะและตัวเลขในหัวข้อถัดไปเป็นของการรันแต่ละครั้ง
+
 ## Semantic feedback หลังทดสอบ Qwen จริง (14 ตุลาคม 2026)
 
 - หลังติดตั้ง54fbb55 ผ่าน CI/publish/deploy-home ทดสอบ Qwen ที่ผู้ใช้ตั้งไว้จริงด้วยข้อมูลสมมติ: balance/monthly/transaction/followup/receipt ผ่าน (1.7/1.5/4.4/4.6/5.2วินาที) Natural case ยัง fail ที่ tool semantic arguments สองรอบ แต่ API รับทั้งสอง request สำเร็จ ต่างจากก่อนแก้ที่ request รอบ repair ถูกปฏิเสธ ไม่อ่าน/แก้ ledger จริงหรือเปลี่ยน provider settings

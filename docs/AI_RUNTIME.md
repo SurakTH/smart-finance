@@ -1,6 +1,6 @@
 # โครงสร้าง AI Chat และผลการปรับปรุง
 
-## หลัง audit: facts, cache และบริบท (branch ทดลอง)
+## เส้นทางปัจจุบัน
 
 โมเดลยังเลือกงาน/เครื่องมือจากบทสนทนาเอง เครื่องมือหลักเริ่มต้นยังมี 4 ตัว หลังอ่านยอดจะมี `render_finance` เพิ่มให้เลือก dataset และ fact keys Backend ใส่ตัวเลข ชื่อบัญชี ช่วงวันที่ และทิศทางเพิ่ม/ลดให้จากหลักฐานจริง คำเกริ่นและคำแนะนำใช้ข้อความไม่มีตัวเลข ผู้ใช้คุยตามปกติ ไม่ต้องรู้ schema คำตอบ prose ของ protocol เดิมยังรองรับพร้อมตรวจ label/value และหน่วย การตรวจ prose ไม่ใช่การพิสูจน์ความหมายภาษาธรรมชาติทั้งหมด จึงแนะนำเส้นทาง renderer สำหรับคำตอบตัวเลข
 
@@ -14,7 +14,7 @@
 
 ชื่อ workspace, search/paging context และร่างอยู่ user/tool data role; system มีคำสั่งจาก backend ข้อมูลส่วนตัวไม่ถูกยกเป็น system authority Plain cancel หลังรายงานยกเลิกได้โดยไม่ต้องทวนใหม่ แต่ plain confirm ยังตรวจข้อความทวนล่าสุดเหมือนเดิม รหัส cancel เก่าไม่ยกเลิกร่างใหม่ และยกเลิกบางส่วนไม่เปลี่ยน ledger
 
-ผลวัดขนาด payload ดู [AI_PAYLOAD_COMPARISON.md](AI_PAYLOAD_COMPARISON.md) Tests ใช้ provider จำลองเพื่อพิสูจน์ contracts/isolation/confirmation; ยังต้องทดสอบคุณภาพและ token กับโมเดลจริงบน preview ก่อน merge/deploy เนื้อหาด้านล่างเป็นประวัติ implementation และ compatibility ไม่ใช่ข้อกำหนดของเส้นทางหลักล่าสุดทุกข้อ
+ผลวัดขนาด payload ดู [AI_PAYLOAD_COMPARISON.md](AI_PAYLOAD_COMPARISON.md) ชุด CI ใช้ provider จำลองเพื่อตรวจ tool contracts, ขอบเขตข้อมูล และการยืนยัน ผลประเมินโมเดลจริงแยกอยู่ใน [Small Models](SMALL_MODELS.md)
 
 ## Conversation-first agent (14 ตุลาคม 2026)
 
@@ -56,7 +56,7 @@ Diagnostics เพิ่ม HTTP status และชื่อช่องจา�
 
 Sandboxใช้parserเดียวกันกับpromptสังเคราะห์ มีcoffee/cafe literal fixtureและdinnerdistractorเพื่อทดสอบscopeโดยไม่ต้องส่งexact qstringแบบลับ ยอด80/count1และวันที่MTDยังตรวจเหมือนเดิม แยกinvalidargumentsจากanswer mismatch ไม่มีledgerreadหรือrealprovider assuranceจากmock tests
 
-## Direct reads and ordinary prose — 14 ตุลาคม 2026 (เส้นทางปัจจุบัน)
+## ประวัติ Direct reads and ordinary prose — 14 ตุลาคม 2026
 
 - `assistant_data.Fetch` / `fetch_finance` เป็น primary direct read tool ใน initial catalog; `understand_request` เป็น optional plan สำหรับงานซับซ้อน ไม่บังคับ plan→respond สำหรับคำถามอ่านข้อมูล User text ไม่เข้าตัว parser นี้ มีเฉพาะ tool arguments จากโมเดลที่ normalize internal calendar aliases แล้วตรวจ strict schema; ไม่มี tenant/user/SQL/confirmation fields
 - `assistant_data.authorize` join conversation + membership + active workspace ทุก direct/lookup read โดย bind job.user_id/job.workspace_id/job.conversation_id และตรวจ room owner ไม่ใช้ authority ที่ส่งจากโมเดล ประกอบกับ initial worker authorization และ final workspace/epoch/context/stop fence เดิม Shared workspace ledger เป็นทรัพยากรร่วมเฉพาะสมาชิกที่ได้รับสิทธิ์; room และ preferences ยังคง user-private

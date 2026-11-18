@@ -60,9 +60,9 @@ docker compose ps
 
 1. สร้าง secrets ชั่วคราวบน GitHub-hosted Ubuntu runner แล้วเปิด PostgreSQL/Redis/API/worker/web/Nginx ด้วย Docker
 2. ทดสอบ deploy helper, PostgreSQL invariants/tenant isolation/migrations, TypeScript และ Next production build
-3. สร้างบัญชี demo เฉพาะ runner รัน Playwright desktop/mobile แล้วตรวจ backup/restore ลงฐานชั่วคราว
+3. สร้างบัญชี demo เฉพาะ runner ใช้ Chrome ที่ติดมากับ Ubuntu 24.04 รัน Playwright desktop/mobile แล้วตรวจ backup/restore ลงฐานชั่วคราว
 4. ลบคอนเทนเนอร์/volumes/config/credentials ของ runner ไม่ upload artifacts ที่มีข้อมูลทดสอบ
-5. main ที่ผ่านเท่านั้น build และ push `ghcr.io/<owner>/<repo>/backend:<commit-sha>` กับ `.../web:<commit-sha>` โดยใช้ GITHUB_TOKEN ที่มี packages:write เฉพาะ publish job ไม่ใช้ latest ใน production และไม่ส่ง secrets ให้ PR jobs
+5. main ที่ผ่านเท่านั้น build และ push `ghcr.io/<owner>/<repo>/backend:<commit-sha>` กับ `.../web:<commit-sha>` โดยใช้ GITHUB_TOKEN ที่มี packages:write เฉพาะงาน build-images และ publish ไม่ใช้ latest ใน production และไม่ส่ง secrets ให้ PR jobs
 
 Private repo ต้องมี GitHub Actions quota และอนุญาต package publishing ในบัญชี/องค์กร อาจมีค่าใช้จ่ายตามแพ็กเกจ ตรวจสิทธิ์ Actions/Packages ก่อนใช้งานจริง CI สร้าง images ใหม่หลังผ่านด้วย source SHA เดียวกัน แต่ base image tags ยังไม่ pin digest จึงยังไม่ใช่ reproducible build แบบ bit-for-bit
 

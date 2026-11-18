@@ -8,4 +8,4 @@
 - Keyboard users retain desktop Enter to send, Shift+Enter for a new line, IME composition protection, and Escape to remove an unsent image. Mobile Enter stays a newline. The history drawer's focus trap includes search inputs. A jump-to-latest button lets users return after reading older messages.
 - Starting a room clears the previous composer text immediately, before its asynchronous request. Text typed while creation finishes is retained.
 
-No migrations, new environment variables, provider changes, broader upload types or automatic financial writes. Reference for paste/drop conventions: [Claude file and image upload guide](https://support.claude.com/en/articles/8241126-upload-files-to-claude).
+See [AI Assistant](AI_ASSISTANT.md) for routing and confirmation rules. Reference for paste/drop conventions: [Claude file and image upload guide](https://support.claude.com/en/articles/8241126-upload-files-to-claude).

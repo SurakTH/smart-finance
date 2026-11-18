@@ -12,8 +12,9 @@ legacy API clients is still honored; it cannot bypass the workspace Cloud policy
 Only extract providers marked as image-capable may receive a receipt.
 
 Extraction sends one system instruction plus the image and caption. No conversation
-history, account/category list or chat tools are sent. A successful read requires one
-model call; configured retries/fallback can add calls when a provider fails. Receipt
+history, account/category list or chat tools are sent. A successful first pass can complete in one
+model call. Unclear payment evidence can trigger a second read; configured retries
+and fallback can also add calls. Receipt
 output is capped at the smaller of the configured limit and 4,096 tokens; zero uses
 4,096 for receipts. Text capture and Chat retain their configured token limits.
 Usage reservation uses the actual outgoing output limit. Provider-reported usage is

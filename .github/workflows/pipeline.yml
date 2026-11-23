@@ -57,7 +57,11 @@ jobs:
           SF_CHROME_PATH="$(command -v google-chrome)"
           "$SF_CHROME_PATH" --version
           export SF_CHROME_PATH
-          npx playwright test
+          npx playwright test --project=desktop --output=../artifacts/browser-tests/desktop
+          # The isolated proxy shares one login limit across all browser clients.
+          (cd .. && docker compose exec -T redis sh -c \
+            'redis-cli --scan --pattern "login:*" | xargs -r redis-cli UNLINK >/dev/null')
+          npx playwright test --project=mobile --output=../artifacts/browser-tests/mobile
       - name: Backup and restore verification
         run: |
           sh scripts/backup.sh

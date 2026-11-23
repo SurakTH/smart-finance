@@ -1,10 +1,27 @@
 import {hasVault,saveVault,unlockVault,clearVault,VAULT_KEY} from './offline-store.js';
 let vault=null,password='',busy=false,connected=false,unlockEpoch=0;
+let probeController;
 const $=id=>document.getElementById(id),money=n=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
 function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
 function message(error='',notice=''){$('error').textContent=error;$('notice').textContent=notice;}
 function network(){$('network').textContent=connected?'ออนไลน์ · ส่งร่างได้เมื่อเข้าสู่ระบบ':'ออฟไลน์ · เตรียมร่างได้';for(const button of document.querySelectorAll('[data-online]'))button.disabled=busy||!connected;}
-async function probe(){try{const r=await fetch('/api/health',{cache:'no-store',signal:AbortSignal.timeout(2000)});connected=r.ok;}catch{connected=false;}network();}
+async function probe(restart=false){
+ if(probeController&&!restart)return;
+ probeController?.abort();
+ const controller=new AbortController();
+ probeController=controller;
+ const timeout=setTimeout(()=>controller.abort(),2000);
+ let reachable=false;
+ try{
+  const response=await fetch('/api/health',{cache:'no-store',signal:controller.signal});
+  reachable=!controller.signal.aborted&&response.ok;
+ }catch{
+  // The probe can time out even when the phone still has internet access.
+ }finally{
+  clearTimeout(timeout);
+  if(probeController===controller){probeController=undefined;connected=reachable;network();}
+ }
+}
 function lock(){unlockEpoch++;vault=null;password='';$('workspace').replaceChildren();$('workspace').hidden=true;$('unlock').hidden=false;$('lock').hidden=true;$('unlock-form').reset();$('empty').hidden=hasVault();message();}
 async function request(path,method='GET',data){const r=await fetch('/api'+path,{method,cache:'no-store',headers:{'X-SF-Request':'1',...(data?{'Content-Type':'application/json'}:{})},body:data?JSON.stringify(data):undefined});const result=await r.json().catch(()=>({}));if(!r.ok)throw new Error(typeof result.detail==='string'?result.detail:r.status===401?'กรุณาเข้าสู่ระบบบนเว็บก่อนส่งร่าง':'ทำรายการไม่สำเร็จ');return result;}
 async function authorize(){if(!connected)throw new Error('ต้องออนไลน์และเข้าสู่ระบบก่อนส่งร่าง');const user=await request('/auth/me');if(user.id!==vault.user_id)throw new Error('บัญชีที่เข้าสู่ระบบไม่ตรงกับเจ้าของข้อมูลออฟไลน์ กรุณาใช้บัญชีเดิม');const spaces=await request('/workspaces');if(!spaces.some(w=>w.id===vault.workspace_id))throw new Error('พื้นที่นี้ถูกเก็บเข้าคลังหรือคุณไม่มีสิทธิ์แล้ว');}
@@ -36,5 +53,5 @@ function render(){
 }
 $('unlock-form').addEventListener('submit',e=>{e.preventDefault();act(async()=>{const value=new FormData(e.target).get('password'),epoch=unlockEpoch;const opened=await unlockVault(value);if(document.hidden||epoch!==unlockEpoch)return;vault=opened;password=value;e.target.reset();render();});});
 $('lock').addEventListener('click',lock);$('erase').addEventListener('click',()=>{clearVault();lock();message('','ล้างข้อมูลและร่างบนเครื่องนี้แล้ว');});
-window.addEventListener('online',probe);window.addEventListener('offline',()=>{connected=false;network();});$('retry-network').addEventListener('click',probe);setInterval(probe,10000);window.addEventListener('storage',e=>{if(e.key===VAULT_KEY)lock();});window.addEventListener('sf-vault-cleared',lock);document.addEventListener('visibilitychange',()=>{if(document.hidden)lock();});
+window.addEventListener('online',()=>probe(true));window.addEventListener('offline',()=>{probeController?.abort();connected=false;network();});$('retry-network').addEventListener('click',()=>probe(true));setInterval(probe,10000);window.addEventListener('storage',e=>{if(e.key===VAULT_KEY)lock();});window.addEventListener('sf-vault-cleared',lock);document.addEventListener('visibilitychange',()=>{if(document.hidden)lock();});
 network();lock();probe();

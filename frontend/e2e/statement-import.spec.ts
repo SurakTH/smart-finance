@@ -1,11 +1,16 @@
 import {test,expect} from '@playwright/test';
+import {readFile} from 'node:fs/promises';
 import {signIn} from './auth';
 const headers={'X-SF-Request':'1'};
 async function workspace(page:any){await signIn(page);const r=await page.request.post('/api/workspaces',{headers,data:{name:'นำเข้า '+crypto.randomUUID()}});expect(r.ok()).toBe(true);const {id}=await r.json();return id as string;}
 
 test('CSV review maps columns, confirms the complete ledger batch, and skips repeated uploads',async({page},info)=>{
- const wid=await workspace(page);const accounts=await(await page.request.get(`/api/workspaces/${wid}/accounts`)).json();const wallet=accounts.find((a:any)=>a.kind==='asset');
- const file={name:'example.csv',mimeType:'text/csv',buffer:Buffer.from('วันที่,รายละเอียด,เงินออก,เงินเข้า,หมวดหมู่\n20/10/2569,กาแฟทดสอบ,80,,อาหารและเครื่องดื่ม\n20/10/2569,เงินเดือนทดสอบ,,11000,เงินเดือน\n')};
+ const wid=await workspace(page);
+ const base=`/api/workspaces/${wid}`;
+ const added=await page.request.post(base+'/accounts',{headers,data:{name:'บัญชีธนาคารทดสอบ',kind:'asset'}});
+ expect(added.ok()).toBe(true);
+ const wallet=await added.json();
+ const file={name:'example.csv',mimeType:'text/csv',buffer:Buffer.from('วันที่,รายละเอียด,เงินออก,เงินเข้า,หมวดหมู่,ยอดคงเหลือ\n20/10/2569,กาแฟทดสอบ,80,,อาหารและเครื่องดื่ม,-80.00\n20/10/2569,เงินเดือนทดสอบ,,11000,เงินเดือน,10920.00\n')};
  await page.goto('/imports?workspace='+wid);
  await page.getByLabel('บัญชีสำหรับนำเข้า').selectOption(wallet.id);
  await page.locator('input[type=file]').setInputFiles(file);
@@ -16,6 +21,11 @@ test('CSV review maps columns, confirms the complete ledger batch, and skips rep
  expect((await(await page.request.get(`/api/workspaces/${wid}/transaction-report`)).json()).total).toBe(0);
  await expect(page.getByLabel('นำเข้าแถว 2',{exact:true})).toBeChecked();
  await expect(page.getByLabel('หมวดแถว 2',{exact:true})).not.toHaveValue('');
+ await page.getByRole('combobox',{name:'ใช้ยอดปิดจาก CSV',exact:true}).selectOption('3');
+ await expect(page.getByLabel('ยอดปิดจาก statement (บาท)',{exact:true})).toHaveValue('10920.00');
+ const compare=page.getByRole('button',{name:'เทียบยอดปิดงวด',exact:true});
+ await compare.click();
+ await expect(page.getByRole('heading',{name:'ยอดปิดต่างจาก statement'})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
  await page.screenshot({path:`../artifacts/statement-import-${info.project.name}.png`,fullPage:true});
  await page.getByRole('button',{name:'ทวนก่อนบันทึก 2 รายการ',exact:true}).click();
@@ -23,11 +33,24 @@ test('CSV review maps columns, confirms the complete ledger batch, and skips rep
  await page.getByRole('button',{name:'ยืนยันและบันทึกทั้งชุด',exact:true}).click();
  await expect(page.getByRole('heading',{name:'บันทึกแล้ว 2 รายการ',exact:true})).toBeVisible();
  const report=await(await page.request.get(`/api/workspaces/${wid}/transaction-report`)).json();expect(report.total).toBe(2);
+ await expect(page.getByRole('heading',{name:'ยอดปิดต่างจาก statement'})).toHaveCount(0);
+ await compare.click();
+ await expect(page.getByRole('heading',{name:'ยอดปิดตรงกับ statement'})).toBeVisible();
+ const transactions=await page.getByRole('link',{name:'ตรวจรายการบัญชีในงวดนี้'}).getAttribute('href');
  await page.getByRole('button',{name:'นำเข้าไฟล์ถัดไป',exact:true}).click();
  await page.locator('input[type=file]').setInputFiles(file);
  await page.getByRole('button',{name:'ตรวจรายการก่อนบันทึก',exact:true}).click();
  await expect(page.getByText('เคยนำเข้าแล้ว · ข้าม',{exact:true})).toHaveCount(2);
  await expect(page.getByRole('button',{name:'ทวนก่อนบันทึก 0 รายการ',exact:true})).toBeDisabled();
+ await page.goto(transactions!);
+ await expect(page.getByLabel('กรองบัญชี',{exact:true})).toHaveValue(wallet.id);
+ await expect(page.getByLabel('วันเริ่มต้น',{exact:true})).toHaveValue('2026-10-20');
+ await expect(page.locator('.filtered-totals')).toContainText('2 รายการ');
+ const download=page.waitForEvent('download');
+ await page.getByRole('button',{name:'ส่งออก CSV',exact:true}).click();
+ const output=await readFile((await (await download).path())!, 'utf8');
+ expect(output).toContain('กาแฟทดสอบ');
+ expect(output).toContain('เงินเดือนทดสอบ');
 });
 
 test('today insights request uses Bangkok date for both bounds and compares yesterday',async({page})=>{

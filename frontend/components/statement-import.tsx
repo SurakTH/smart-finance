@@ -4,14 +4,16 @@ import Link from 'next/link';
 import {FileUp,CheckCircle2,AlertCircle,ArrowRight} from 'lucide-react';
 import {Button} from './ui/button';
 import {memberRequest as request} from './members';
+import {StatementReconciliation} from './statement-reconciliation';
 type Account={id:string;name:string;kind:string};
-type Row={index:number;line:number;description:string;occurred_on?:string;kind?:string;amount?:number;category_id?:string|null;error?:string;duplicate:string};
+type Row={index:number;line:number;description:string;occurred_on?:string;kind?:string;amount?:number;balance?:number|null;balance_error?:string;category_id?:string|null;error?:string;duplicate:string};
 type Preview={id:string;rows:Row[];account_id:string;expires_at:number};
 const money=(n:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
-const labels:Record<string,string>={date:'วันที่',description:'รายละเอียด',amount:'จำนวนเงิน (+ รับ / − จ่าย)',debit:'เงินออก / Debit',credit:'เงินเข้า / Credit',kind:'ประเภท (ถ้ามี)',category:'หมวดหมู่ (ถ้ามี)',reference:'รหัสอ้างอิงธนาคาร (ถ้ามี)'};
+const labels:Record<string,string>={date:'วันที่',description:'รายละเอียด',amount:'จำนวนเงิน (+ รับ / − จ่าย)',debit:'เงินออก / Debit',credit:'เงินเข้า / Credit',kind:'ประเภท (ถ้ามี)',category:'หมวดหมู่ (ถ้ามี)',reference:'รหัสอ้างอิงธนาคาร (ถ้ามี)',balance:'ยอดคงเหลือ (ถ้ามี)'};
 export function StatementImportPage({wid,accounts,onChanged}:{wid:string;accounts:Account[];onChanged:()=>Promise<void>}){
  const [file,setFile]=useState<File|null>(null),[encoding,setEncoding]=useState('utf-8-sig'),[dateFormat,setDateFormat]=useState('iso'),[account,setAccount]=useState(''),[columns,setColumns]=useState<string[]>([]),[mapping,setMapping]=useState<Record<string,string>>({}),[count,setCount]=useState(0),[mode,setMode]=useState('split'),[preview,setPreview]=useState<Preview|null>(null),[selected,setSelected]=useState<Record<number,boolean>>({}),[categories,setCategories]=useState<Record<number,string>>({}),[duplicates,setDuplicates]=useState<Record<number,boolean>>({}),[busy,setBusy]=useState(false),[error,setError]=useState(''),[result,setResult]=useState<{imported:number;skipped:number}|null>(null),[confirm,setConfirm]=useState(false);
  const generation=useRef(0);
+ const [ledgerRevision, setLedgerRevision] = useState(0);
  const base=`/workspaces/${wid}/imports`;
  async function upload(path:string,data:FormData){const r=await fetch('/api'+base+path,{method:'POST',headers:{'X-SF-Request':'1'},body:data});const body=await r.json();if(!r.ok)throw new Error(typeof body.detail==='string'?body.detail:'อ่านไฟล์ไม่ได้');return body;}
  async function inspect(next:File|null,enc=encoding){const epoch=++generation.current;setFile(next);setPreview(null);setResult(null);setColumns([]);setError('');setConfirm(false);if(!next)return;if(next.size>2*1024*1024){setError('ไฟล์ต้องไม่เกิน 2 MB');return;}setBusy(true);try{const form=new FormData();form.set('file',next);form.set('encoding',enc);const body=await upload('/columns',form);if(epoch!==generation.current)return;setColumns(body.columns);setMapping(body.suggested);setCount(body.count);setDateFormat(body.date_format);setMode(body.suggested.debit||body.suggested.credit?'split':'signed');}catch(e){if(epoch===generation.current)setError((e as Error).message);}finally{if(epoch===generation.current)setBusy(false);}}
@@ -19,7 +21,7 @@ export function StatementImportPage({wid,accounts,onChanged}:{wid:string;account
  const chosen=preview?.rows.filter(r=>selected[r.index])||[];
  const total=(kind:string)=>chosen.filter(r=>r.kind===kind).reduce((n,r)=>n+(r.amount||0),0);
  const ready=chosen.length>0&&chosen.every(r=>categories[r.index]&&(!['possible'].includes(r.duplicate)||duplicates[r.index]));
- async function save(){if(!preview||!ready)return;setBusy(true);setError('');try{const r=await request<{imported:number;skipped:number}>(base+'/'+preview.id+'/confirm','POST',{rows:chosen.map(r=>({index:r.index,category_id:categories[r.index],allow_duplicate:!!duplicates[r.index]}))});setResult(r);setConfirm(false);await onChanged();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ async function save(){if(!preview||!ready)return;setBusy(true);setError('');try{const r=await request<{imported:number;skipped:number}>(base+'/'+preview.id+'/confirm','POST',{rows:chosen.map(r=>({index:r.index,category_id:categories[r.index],allow_duplicate:!!duplicates[r.index]}))});setResult(r);setLedgerRevision(revision=>revision+1);setConfirm(false);await onChanged();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  return <div className="statement-import"><div className="import-intro"><FileUp size={28}/><div><h2>จาก statement สู่รายการเงิน</h2><p>เลือกไฟล์ → จับคู่คอลัมน์ → ตรวจรายการ → ยืนยันบันทึก โดยไม่เรียก AI หรือใช้ token</p></div></div>
  {error&&<p className="error" role="alert">{error}</p>}
  {result?<section className="panel import-success" role="status"><CheckCircle2 size={32}/><h2>บันทึกแล้ว {result.imported} รายการ</h2><p>ข้ามรายการที่เคยนำเข้าแล้ว {result.skipped} รายการ</p><Link href="/transactions">ดูรายการที่บันทึก <ArrowRight size={16}/></Link><Button variant="outline" onClick={()=>{setResult(null);setPreview(null);setFile(null);setColumns([]);}}>นำเข้าไฟล์ถัดไป</Button></section>:<>
@@ -31,5 +33,6 @@ export function StatementImportPage({wid,accounts,onChanged}:{wid:string;account
  {!ready&&<p className="muted">เลือกอย่างน้อยหนึ่งรายการ ระบุหมวดให้ครบ และตรวจรายการที่อาจซ้ำ</p>}
  {confirm?<div className="import-confirm"><h3>ยืนยันนำเข้า {chosen.length} รายการ?</h3><p>บัญชี {accounts.find(a=>a.id===preview.account_id)?.name} · รับ {money(total('income'))} · จ่าย {money(total('expense'))}</p><Button variant="outline" disabled={busy} onClick={()=>setConfirm(false)}>ตรวจอีกครั้ง</Button><Button disabled={busy||!ready} onClick={save}>{busy?'กำลังบันทึก…':'ยืนยันและบันทึกทั้งชุด'}</Button></div>:<Button disabled={busy||!ready} onClick={()=>setConfirm(true)}>ทวนก่อนบันทึก {chosen.length} รายการ</Button>}
  </section>}</>}
+ <StatementReconciliation wid={wid} accounts={accounts} preview={preview} ledgerRevision={ledgerRevision}/>
  </div>;
 }

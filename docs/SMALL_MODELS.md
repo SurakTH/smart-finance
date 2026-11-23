@@ -28,6 +28,17 @@ Inbox แสดงส่วนลด/สิทธิและคำเตือ�
 
 แอปและ worker ต้องรันแล้ว ใช้ Python dependencies ของ backend และ Pillow สคริปต์สร้างบัญชีทดสอบกับ workspace ใหม่ในแอป **localhost เท่านั้น** การสร้างบัญชีทดสอบใช้ Docker ภายในเครื่อง เก็บรหัสบัญชีทดสอบในไฟล์ชั่วคราวสิทธิ์ `0600` ไม่ต้องใส่ API key ในคำสั่ง
 
+สร้างสลิปไทยสังเคราะห์ด้วย Chrome ของ Playwright หลังติดตั้ง dependencies ใน `frontend` แล้ว จากนั้นรันเทียบทีละโมเดลและเก็บไฟล์ผลคนละไฟล์
+
+```bash
+node frontend/e2e/generate-thai-beta-receipts.mjs /tmp/sf-thai-receipts
+python3 scripts/evaluate_small_model.py --ollama-url http://ollama:11434 \
+  --model qwen3.5:9b --thinking none \
+  --thai-beta-receipts /tmp/sf-thai-receipts --output /tmp/sf-thai-qwen9b.json
+```
+
+ผลแยกยอดและวันที่ใน AI Inbox ออกจากยอด วันที่ บัญชี และหมวดใน Web Chat รวมกรณีที่ต้องถามกลับเมื่ออ่านยอดหรือวันไม่ได้ และตรวจว่า ledger ไม่เพิ่มเอง ใช้ `--focus draft-followup` และ `--focus clarifications` เพื่อประเมินประโยคไทยและคำตอบต่อเนื่องเพิ่มเติม
+
 ```bash
 python scripts/evaluate_small_model.py \
   --ollama-url http://YOUR-OLLAMA-HOST:11434 \

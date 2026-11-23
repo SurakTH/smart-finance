@@ -9,10 +9,13 @@ import {PwaSettings} from "./pwa";
 import {clearVault} from "../public/offline-store.js";
 import {AssistantHistory} from "./assistant-history";
 import {AIInbox} from "./ai-inbox";
+import {CloudAiNotice} from "./cloud-ai-notice";
 import {StatementImportPage} from "./statement-import";
 import {InsightsPage} from "./insights";
 import {AISettingsPage} from "./ai-settings";
 import {AccountSettings} from "./account-settings";
+import {AccountSecurity, SecondFactorInput} from "./account-security";
+import {LoginError, signInWithPassword} from "../lib/authentication";
 import {
   useState,
   useEffect,
@@ -215,6 +218,8 @@ export default function Finance() {
     return () => window.removeEventListener("keydown", escape);
   }, [historyOpen, compact, isChat]);
   const [allowRegistration,setAllowRegistration]=useState(false);
+  const [needsLoginCode, setNeedsLoginCode] = useState(false);
+  const [accountSessionRevision, setAccountSessionRevision] = useState(0);
   useEffect(()=>{api<{allow_registration:boolean}>('/auth/options').then(o=>setAllowRegistration(o.allow_registration===true)).catch(()=>{});},[]);
   const [user, setUser] = useState<{ email: string; name?: string } | null>(null),
     [ready, setReady] = useState(false);
@@ -442,10 +447,12 @@ export default function Finance() {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
     await run(async () => {
-      const u = await api<{ email: string; name?: string }>(
-        "/auth/login",
-        Object.fromEntries(form),
-      );
+      const u = await signInWithPassword({email: String(form.get('email')), password: String(form.get('password')),
+        code: String(form.get('code') || '')}).catch(error => {
+        setNeedsLoginCode(error instanceof LoginError && error.needsCode);
+        throw error;
+      });
+      setNeedsLoginCode(false);
       setUser(u);
       await loadWorkspaces();
     });
@@ -552,6 +559,7 @@ export default function Finance() {
                 name="email"
                 type="email"
                 autoComplete="username"
+                onChange={() => setNeedsLoginCode(false)}
                 required
               />
             </label>
@@ -565,6 +573,7 @@ export default function Finance() {
                 maxLength={200}
               />
             </label>
+            {needsLoginCode && <SecondFactorInput/>}
             <Button disabled={busy} className="w-full">
               {busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}
               <ArrowUpRight size={17} />
@@ -825,7 +834,7 @@ export default function Finance() {
                 </form>
 
                   <p className="chat-input-hint">{compact?"แนบหรือวางรูปได้ · ครั้งละ 1 รูป":"วางรูปด้วย ⌘V / Ctrl+V หรือลากมาที่นี่ · Enter ส่ง · Shift+Enter ขึ้นบรรทัดใหม่"}</p>
-                  <div className="composer-meta"><span><ShieldCheck size={13} />ใช้ AI ตามการตั้งค่าของ workspace นี้</span><details><summary>เกี่ยวกับรูปและข้อมูล</summary><p>รูปในแชทจะอยู่ในห้องนี้ก่อน เมื่อยืนยันบันทึกแล้ว สมาชิก workspace จะเห็นรายการและรูปหลักฐาน คุณต้องตรวจสอบและยืนยันเองทุกครั้ง AI อาจให้ข้อมูลผิดพลาด ประวัติเก็บบนเซิร์ฟเวอร์ของคุณ โหมดสาธิตยังอ่านยอดจากรูปไม่ได้</p></details></div>
+                  <div className="composer-meta"><CloudAiNotice key={wid} base={base}/><details><summary>เกี่ยวกับรูปและข้อมูล</summary><p>รูปในแชทจะอยู่ในห้องนี้ก่อน เมื่อยืนยันบันทึกแล้ว สมาชิก workspace จะเห็นรายการและรูปหลักฐาน คุณต้องตรวจสอบและยืนยันเองทุกครั้ง AI อาจให้ข้อมูลผิดพลาด ประวัติเก็บบนเซิร์ฟเวอร์ของคุณ โหมดสาธิตยังอ่านยอดจากรูปไม่ได้</p></details></div>
                 </div>
               </section>
             </div>
@@ -833,7 +842,8 @@ export default function Finance() {
           {path === "/ai-settings" && wid && <AISettingsPage key={wid} wid={wid} owner={workspaces.find(w=>w.id===wid)?.role==="owner"}/> }
           {path === "/settings" && (
             <div className="settings-grid">
-              <AccountSettings user={user} onUpdate={setUser}/>
+              <AccountSettings user={user} onUpdate={setUser} onSessionsChanged={() => setAccountSessionRevision(value => value + 1)}/>
+              <AccountSecurity refreshKey={accountSessionRevision}/>
               {wid&&<PwaSettings key={'offline-'+wid} wid={wid} name={workspaces.find(w=>w.id===wid)?.name||''}/>}
               {wid&&<>
               {wid&&<ChatRetention key={wid} wid={wid}/>}

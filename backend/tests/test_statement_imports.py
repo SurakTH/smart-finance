@@ -39,6 +39,45 @@ def test_preview_confirm_balanced_and_replay(actor):
     assert c.post(base+'/'+again['id']+'/confirm',json=selection(again,a)).json()['skipped']==2
 
 
+def test_statement_reconciliation_uses_dated_account_lines_and_keeps_bank_balance_out_of_import_audit(actor):
+    from test_finance import payload
+
+    c, w, _ = actor
+    accounts = ids(c, w)
+    bank = accounts['asset']
+    paths = f'/workspaces/{w}'
+    other = c.post(paths+'/accounts', json={'name':'another bank','kind':'asset'}).json()['id']
+    for data in (
+        payload('opening', bank, 50000) | {'occurred_on': '2026-10-19'},
+        payload('transfer', other, 1000, other_account_id=bank) | {'occurred_on': '2026-10-20'},
+        payload('expense', bank, 777, category_id=accounts['expense']) | {'occurred_on': '2026-10-21'},
+    ):
+        assert c.post(paths+'/transactions', json=data).status_code == 200
+    csv = 'date,description,amount,balance\n2026-10-20,coffee,-80,430.00\n2026-10-20,book,-4,invalid\n'
+    batch = upload(c, w, bank, csv, date_format='iso').json()
+    assert batch['rows'][0]['balance'] == 43000
+    assert batch['rows'][1]['balance_error'] and not batch['rows'][1]['error']
+    with SessionLocal() as db:
+        stored = db.get(StatementImport, batch['id'])
+        assert all('balance' not in row and 'balance_error' not in row for row in stored.rows)
+
+    endpoint = paths+'/imports/reconciliation'
+    params = {'account_id': bank, 'start': '2026-10-20', 'end': '2026-10-20'}
+    assert c.get(endpoint, params=params).json() == dict(opening=50000, incoming=1000, outgoing=0, closing=51000)
+    selected = selection(batch, accounts)
+    selected['rows'] = selected['rows'][:1]
+    confirmed = c.post(paths+'/imports/'+batch['id']+'/confirm', json=selected).json()
+    assert confirmed['imported'] == 1
+    assert c.get(endpoint, params=params).json() == dict(opening=50000, incoming=1000, outgoing=8000, closing=43000)
+    assert c.post(paths+'/transactions/'+confirmed['entry_ids'][0]+'/reverse', json={
+        'reason': 'wrong import', 'idempotency_key': str(uuid.uuid4()),
+    }).status_code == 200
+    assert c.get(endpoint, params=params).json() == dict(opening=50000, incoming=1000, outgoing=0, closing=51000)
+    assert c.get(endpoint, params=params | {'end': '2026-10-19'}).status_code == 422
+    assert c.get(endpoint, params=params | {'account_id': accounts['expense']}).status_code == 422
+    assert c.get(endpoint, params=params | {'account_id': str(uuid.uuid4())}).status_code == 404
+
+
 def test_atomic_rollback_scope_invalid_and_expiry(actor):
     c,w,u=actor;a=ids(c,w);base=f'/workspaces/{w}/imports'
     with SessionLocal.begin() as db:

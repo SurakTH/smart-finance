@@ -75,8 +75,8 @@ def test_origin_guard(signup):
         assert client.post('/auth/register',json=payload()).status_code==403
 
 def test_session_failure_rolls_back_user_and_workspace(signup,monkeypatch):
-    def fail_session(**kwargs):raise RuntimeError('simulated session failure')
-    monkeypatch.setattr(main,'Session',fail_session)
+    def fail_session(*args):raise RuntimeError('simulated session failure')
+    monkeypatch.setattr(main,'issue_session',fail_session)
     data=payload()
     with SessionLocal() as db:before=db.scalar(select(func.count()).select_from(Workspace))
     assert signup.post('/auth/register',json=data).status_code==500

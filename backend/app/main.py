@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session as DBSession
 from PIL import Image, ImageOps, UnidentifiedImageError
 from . import config
 from .db import get_db
-from .models import User, Workspace, Membership, Session, Account, Entry, Line, Proposal, Attachment, Conversation, Message, Job, LinkCode, TelegramLink, now, message_time
-from .security import current_user, workspace_member, owner, digest, verify, dummy_hash, login_limit, redis, hasher
+from .models import User, Workspace, Membership, Session, TwoFactor, Account, Entry, Line, Proposal, Attachment, Conversation, Message, Job, LinkCode, TelegramLink, now, message_time
+from .security import current_user, workspace_member, owner, digest, verify, dummy_hash, login_limit, redis, hasher, issue_session, locked_account
 from .schemas import Login, Named, AccountInput, TransactionInput, ChatInput, CaptureInput, ConversationInput, ProposalInput, BudgetInput, RevisionInput, CorrectionInput, GoalCreate, GoalEdit, GoalArchive, GoalAllocation, RecurringCreate, RecurringEdit, RecurringPause, InviteEmail, InviteToken, InvitePreview, InviteRegister, MemberRole
 from .ledger import initialize_workspace, post, get_scoped, account_balances
 
@@ -29,6 +29,8 @@ async def validation_error(request,exc):
         return JSONResponse(status_code=422,content={'detail':'กรุณาตรวจข้อมูลผู้ให้บริการ URL ชื่อโมเดล และค่าการตอบกลับ'})
     if request.url.path in ('/auth/password','/auth/forgot-password','/auth/reset-password','/auth/verify-email','/auth/register','/auth/register-invite','/invitations/preview','/invitations/accept'):
         return JSONResponse(status_code=422,content={'detail':'กรุณาตรวจรหัสผ่านใหม่ 12–200 ตัวอักษรและการยืนยัน' if request.url.path=='/auth/password' else 'กรุณาตรวจข้อมูลที่กรอกและรหัสผ่าน 12–200 ตัวอักษร'})
+    if request.url.path == '/auth/login' or request.url.path.startswith('/auth/two-factor/'):
+        return JSONResponse(status_code=422, content={'detail': 'กรุณาตรวจข้อมูลการยืนยันบัญชี'})
     return await request_validation_exception_handler(request,exc)
 
 
@@ -80,9 +82,7 @@ def register(data: PublicRegister,request: Request,response: Response,db: DBSess
     from .email_recovery import issue
     issue(db,user,'verify')
     wid=db.scalar(select(Membership.workspace_id).where(Membership.user_id==user.id))
-    token=secrets.token_urlsafe(48)
-    db.add(Session(token_hash=digest(token),user_id=user.id,expires=now()+86400*7))
-    response.set_cookie('sf_session',token,httponly=True,secure=config.COOKIE_SECURE,samesite='strict',max_age=86400*7,path='/')
+    issue_session(db, user.id, request, response)
     return {'id':user.id,'email':user.email,'name':user.name,'workspace_id':wid}
 
 @app.post('/auth/login')
@@ -91,10 +91,17 @@ def login(data: Login, request: Request, response: Response, db: DBSession = Dep
     login_limit('ip:' + (request.client.host if request.client else 'unknown'))
     login_limit('email:' + email)
     user = db.scalar(select(User).where(User.email == email).with_for_update())
-    if not verify(data.password, user.password if user else dummy_hash): raise HTTPException(401, 'อีเมลหรือรหัสผ่านไม่ถูกต้อง')
-    token = secrets.token_urlsafe(48)
-    db.add(Session(token_hash=digest(token), user_id=user.id, expires=now()+86400*7))
-    response.set_cookie('sf_session', token, httponly=True, secure=config.COOKIE_SECURE, samesite='strict', max_age=86400*7, path='/')
+    if not verify(data.password, user.password if user else dummy_hash) or user is None:
+        raise HTTPException(401, 'อีเมลหรือรหัสผ่านไม่ถูกต้อง')
+    factor = db.get(TwoFactor, user.id)
+    if factor and factor.enabled_at is not None:
+        from .account_security import accept_factor, CODE_REQUIRED, INVALID_CODE
+        if not data.code or not accept_factor(factor, data.code):
+            return JSONResponse(status_code=401, content={
+                'detail': INVALID_CODE if data.code else CODE_REQUIRED,
+                'code': 'two_factor_required',
+            })
+    issue_session(db, user.id, request, response)
     return {'id':user.id, 'email':user.email, 'name':user.name, 'email_verified':user.email_verified_at is not None}
 
 @app.post('/auth/logout')
@@ -108,14 +115,6 @@ def me(user: User = Depends(current_user)):
     return {'id':user.id, 'email':user.email, 'name':user.name, 'email_verified':user.email_verified_at is not None}
 
 from .schemas import ProfileInput, PasswordChangeInput
-
-def locked_account(db, user, request):
-    # Recheck the session after the user lock: password changes revoke waiting requests.
-    locked=db.scalar(select(User).where(User.id==user.id).with_for_update().execution_options(populate_existing=True))
-    session=db.get(Session,digest(request.cookies.get('sf_session','')),populate_existing=True)
-    if not session or session.user_id!=user.id or session.expires<=now():
-        raise HTTPException(401,'กรุณาเข้าสู่ระบบใหม่')
-    return locked
 
 @app.put('/auth/profile')
 def update_profile(data: ProfileInput, request: Request, user: User=Depends(current_user), db: DBSession=Depends(get_db,scope='function')):
@@ -137,9 +136,7 @@ def change_password(data: PasswordChangeInput, request: Request, response: Respo
     invalidate(db,user.id)
     account.password=hasher.hash(data.new_password)
     db.execute(delete(Session).where(Session.user_id==user.id))
-    token=secrets.token_urlsafe(48)
-    db.add(Session(token_hash=digest(token),user_id=user.id,expires=now()+86400*7))
-    response.set_cookie('sf_session',token,httponly=True,secure=config.COOKIE_SECURE,samesite='strict',max_age=86400*7,path='/')
+    issue_session(db, user.id, request, response)
     return {'ok':True}
 
 from pydantic import BaseModel, Field
@@ -478,6 +475,11 @@ def capture(wid: str, data: CaptureInput, member: Membership = Depends(workspace
 
 from .ai_settings import router as ai_settings_router
 app.include_router(ai_settings_router)
+
+@app.get('/workspaces/{wid}/ai/processing-policy', dependencies=[Depends(workspace_member)])
+def ai_processing_policy(wid: str, db: DBSession = Depends(get_db, scope='function')):
+    from .ai_settings import settings
+    return {'cloud_enabled': settings(db, wid)['cloud_enabled']}
 from .assistant_preferences import router as preferences_router
 from .ai_usage import router as usage_router
 app.include_router(preferences_router)
@@ -638,9 +640,7 @@ def register_invite(data: InviteRegister,request: Request,response: Response,db:
     from .members import register
     login_limit('invite-ip:'+(request.client.host if request.client else 'unknown'))
     user,wid=register(db,data)
-    token=secrets.token_urlsafe(48)
-    db.add(Session(token_hash=digest(token),user_id=user.id,expires=now()+86400*7))
-    response.set_cookie('sf_session',token,httponly=True,secure=config.COOKIE_SECURE,samesite='strict',max_age=86400*7,path='/')
+    issue_session(db, user.id, request, response)
     return {'workspace_id':wid}
 
 
@@ -722,3 +722,6 @@ app.include_router(diagnostics_router)
 
 from .statement_imports import router as statement_imports_router
 app.include_router(statement_imports_router)
+
+from .account_security import router as account_security_router
+app.include_router(account_security_router)

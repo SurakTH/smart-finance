@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 class Login(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(max_length=200)
+    code: str | None = Field(default=None, max_length=40)
 
 class Named(BaseModel):
     name: str = Field(min_length=1, max_length=100)

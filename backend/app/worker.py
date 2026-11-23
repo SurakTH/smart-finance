@@ -105,8 +105,14 @@ if __name__=='__main__':
     # session advisory locks serialize jobs within one workspace, not HTTP writes.
     import os
     from concurrent.futures import ThreadPoolExecutor
+    from .worker_health import HEARTBEAT
+
     workers=max(1,min(4,int(os.getenv('AI_WORKERS','2'))))
-    next_schedule=0.0;pending=set()
+    HEARTBEAT.unlink(missing_ok=True)
+    next_schedule = next_heartbeat = 0.0
+    last_poll = None
+    max_job_age = 180  # Give the 90-second provider deadline time to commit.
+    pending = {}
     with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='ai-job') as pool:
         while True:
             try:
@@ -116,9 +122,16 @@ if __name__=='__main__':
                 deliver_once()
                 for future in list(pending):
                     if future.done():
-                        pending.remove(future)
+                        pending.pop(future)
                         try:future.result()
                         except Exception:pass  # Never log provider data or secrets.
-                while len(pending)<workers:pending.add(pool.submit(run_once))
+                        else:last_poll = time.monotonic()
+                current = time.monotonic()
+                while len(pending) < workers:
+                    pending[pool.submit(run_once)] = current
+                if (current >= next_heartbeat and last_poll is not None and current - last_poll < max_job_age
+                        and all(current - started < max_job_age for started in pending.values())):
+                    HEARTBEAT.touch()
+                    next_heartbeat = current + 5
                 time.sleep(.5)
             except Exception:time.sleep(2)

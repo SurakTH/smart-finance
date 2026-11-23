@@ -95,7 +95,7 @@ class LocalDeployChecks(unittest.TestCase):
                 docker = binary / 'docker'
                 docker.write_text('#!/bin/sh\necho "$COMPOSE_PROJECT_NAME $COMPOSE_FILE $*" >> "$COMMAND_LOG"\n'
                                   'case "$*" in\n*"ps --status running --services"*) echo telegram;;\n'
-                                  '*pg_dump*) [ "$FAIL_BACKUP" = 1 ] && exit 1; echo synthetic-dump;;\nesac\nexit 0\n')
+                                  '*pg_dump*) echo synthetic-dump; [ "$FAIL_BACKUP" = 0 ] || exit 1;;\nesac\nexit 0\n')
                 docker.chmod(0o700)
                 # flock is Linux-specific; this test only models successful acquisition.
                 flock = binary / 'flock'
@@ -113,10 +113,14 @@ class LocalDeployChecks(unittest.TestCase):
                 self.assertLess(stop, backup)
                 self.assertTrue(all('smart-finance compose.yaml:compose.release.yaml' in row for row in lines))
                 if fail:
+                    self.assertEqual(list((root / 'backups').iterdir()), [])
                     self.assertTrue(any('start api worker telegram' in row for row in lines))
                     self.assertFalse(any('up -d' in row for row in lines))
                     self.assertFalse((root / 'current-commit').exists())
                 else:
+                    dumps = list((root / 'backups').glob('finance-*.dump'))
+                    self.assertEqual(len(dumps), 1)
+                    self.assertEqual(dumps[0].read_text(), 'synthetic-dump\n')
                     upgrade = next(i for i, row in enumerate(lines) if 'up -d --no-build' in row)
                     self.assertLess(backup, upgrade)
                     self.assertIn('api worker web proxy telegram', lines[upgrade])

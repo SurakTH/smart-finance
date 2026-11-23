@@ -29,6 +29,8 @@ def main():
     parser.add_argument('--ollama-url',required=True,help='Ollama root URL, e.g. http://host:11434')
     parser.add_argument('--model',default='qwen3.5:9b')
     parser.add_argument('--receipt',action='append',nargs=3,metavar=('PATH','PAID_BAHT','DATE'),help='Receipt-only evaluation; repeat for more images. Expected printed date is YYYY-MM-DD. Private image/reply content is not written to artifacts.')
+    parser.add_argument('--thai-beta-receipts', type=Path, metavar='DIRECTORY',
+                        help='Evaluate the bundled Thai receipt cases from a directory of generated PNG files')
     parser.add_argument('--thinking',choices=['none','default'],default='default')
     parser.add_argument('--extract-thinking',choices=['none','default'],help='Optional receipt Inbox profile override; chat keeps --thinking. Used only with --receipt.')
     parser.add_argument('--focus',choices=['full','reads','breakdown','draft-followup','tool-repair','clarifications'],default='full',help='Focused suites are not full-suite results. reads covers balances, period follow-ups and account ranking; clarifications covers draft choices and receipt follow-ups.')
@@ -37,6 +39,14 @@ def main():
     parser.add_argument('--output',type=Path,default=Path(tempfile.gettempdir())/'smart-finance-live-eval.json')
     parser.add_argument('--credentials-file',type=Path,default=Path(tempfile.gettempdir())/'smart-finance-live-eval-user.json')
     args=parser.parse_args()
+    receipt_cases = []
+    if args.thai_beta_receipts:
+        manifest = ROOT/'scripts'/'fixtures'/'thai-beta-receipts.json'
+        for case in json.loads(manifest.read_text()):
+            file = args.thai_beta_receipts / (case['id'] + '.png')
+            if not file.is_file():
+                parser.error(f'Missing synthetic receipt: {file.name}')
+            receipt_cases.append({**case, 'path': file})
     if args.receipt:
         from decimal import Decimal
         from datetime import date
@@ -47,6 +57,8 @@ def main():
                 if not value.is_finite() or value!=value.to_integral_value() or value<=0:raise ValueError()
                 date.fromisoformat(day)
             except Exception:parser.error('Receipt expectations require positive baht with at most two decimals and a valid YYYY-MM-DD date')
+            receipt_cases.append(dict(id=Path(path).name, path=Path(path), amount=int(value), date=day,
+                                      caption='ค่าใช้จ่าย จ่ายเงินสด ช่วยจดให้หน่อย'))
     if urlparse(args.base_url).hostname not in ('localhost','127.0.0.1','::1'):
         parser.error('Only a local development app is allowed. Never evaluate against production.')
     if not 0<=args.temperature<=2 or not 128<=args.max_tokens<=131072:parser.error('Invalid sampling limits')
@@ -81,14 +93,15 @@ def main():
     conn=call('POST',base+'/ai/connections',json={'name':'Synthetic live evaluation','kind':'ollama','endpoint':endpoint})
     provider=call('POST',base+'/providers',json=dict(connection_id=conn['id'],kind='ollama',model=args.model,task='chat',name='Synthetic model only',priority=0,timeout_seconds=60,retries=0,max_tokens=args.max_tokens,temperature=round(args.temperature*100),reasoning_effort=args.thinking,supports_images=True))
     call('PUT',base+'/ai/settings',json={'cloud_enabled':False,'demo_fallback':False,'max_attempted_providers':1})
-    if args.receipt:
+    if receipt_cases:
         call('POST',base+'/providers',json=dict(connection_id=conn['id'],kind='ollama',model=args.model,task='extract',name='Synthetic receipt profile',priority=0,timeout_seconds=60,retries=0,max_tokens=args.max_tokens,temperature=round(args.temperature*100),reasoning_effort=args.extract_thinking or args.thinking,supports_images=True))
     results=[];checks=[]
     def save():
         events=[e for r in results for e in r['diagnostics'].get('events',[]) if e['event']=='request']
         times=[r['seconds'] for r in results if r['status']!='direct']
         summary=dict(turns=len(results),passed=sum(c['passed'] for c in checks),checks=len(checks),model_requests=len(events),input_tokens=sum(e.get('input_tokens',0) for e in events),output_tokens=sum(e.get('output_tokens',0) for e in events),estimated_requests=sum(bool(e.get('estimated')) for e in events),median_seconds=round(statistics.median(times),2) if times else None)
-        args.output.write_text(json.dumps(dict(model=args.model,thinking=args.thinking,extract_thinking=(args.extract_thinking or args.thinking) if args.receipt else None,focus=args.focus,temperature=args.temperature,workspace_id=wid,provider_id=provider['id'],date=today.isoformat(),summary=summary,checks=checks,results=results),ensure_ascii=False,indent=2))
+        focus = 'thai-beta-receipts' if args.thai_beta_receipts else ('receipts' if receipt_cases else args.focus)
+        args.output.write_text(json.dumps(dict(model=args.model,thinking=args.thinking,extract_thinking=(args.extract_thinking or args.thinking) if receipt_cases else None,focus=focus,temperature=args.temperature,workspace_id=wid,provider_id=provider['id'],date=today.isoformat(),summary=summary,checks=checks,results=results),ensure_ascii=False,indent=2))
         args.output.chmod(0o600)
         return summary
     def check(name,passed):checks.append(dict(name=name,passed=bool(passed)));save()
@@ -107,7 +120,7 @@ def main():
                 call('POST',path+'/jobs/'+jid+'/stop');status='test_timeout';break
             time.sleep(.25)
         messages=call('GET',path+'/messages');reply=next((m['content'] for m in reversed(messages) if m['role']=='assistant'),'')
-        after=report();row=dict(user=text,answer='[private receipt reply omitted]' if args.receipt else reply,status=status,seconds=round(time.monotonic()-started,2),before=before['total'],after=after['total'],diagnostics=diagnostics)
+        after=report();row=dict(user=text,answer='[private receipt reply omitted]' if receipt_cases else reply,status=status,seconds=round(time.monotonic()-started,2),before=before['total'],after=after['total'],diagnostics=diagnostics)
         results.append(row);save()
         print(json.dumps({k:row[k] for k in ('user','answer','seconds','status')},ensure_ascii=False),flush=True)
         if text not in ('ยืนยัน',):check('no automatic ledger posting: '+text,before['total']==after['total'])
@@ -120,16 +133,30 @@ def main():
         variants={amount,amount.replace(',','')}
         if satang%100==0:variants|={str(satang//100),f'{satang//100:,}'}
         return any(re.search(r'(?<![\d.,])'+re.escape(v)+r'(?![\d.,])',text) for v in variants)
-    if args.receipt:
-        from decimal import Decimal
-        for filename,amount,day in args.receipt:
-            expected=int(Decimal(amount)*100);data=Path(filename).read_bytes();label=Path(filename).name
+    if receipt_cases:
+        clarification_hints = {
+            'amount': ('ยอดเท่าไหร่', 'จำนวนเงิน', 'กี่บาท', 'ยอดชำระ'),
+            'date': ('วันที่', 'วันไหน', 'วันอะไร'),
+        }
+        for case in receipt_cases:
+            label, expected, day = case['id'], case['amount'], case['date']
+            data = case['path'].read_bytes()
             before=report()['total']
-            cid=room();reply=say(cid,'ค่าใช้จ่าย จ่ายเงินสด ช่วยจดให้หน่อย',data)
-            if 'จัดเข้าหมวดไหน' in reply:
+            cid=room();reply=say(cid,case['caption'],data)
+            if 'จัดเข้าหมวดไหน' in reply and not {'clarification', 'category'}.intersection(case):
                 check('receipt options: '+label,'อื่น ๆ' in reply)
                 reply=say(cid,'อื่น ๆ')
-            check('chat review: '+label,'กรุณาตรวจสอบ' in reply and has_money(reply,expected) and day in reply)
+            if field := case.get('clarification'):
+                check(f'chat asks for {field}: {label}', 'กรุณาตรวจสอบ — ยังไม่บันทึก' not in reply
+                      and any(hint in reply for hint in clarification_hints[field]))
+            else:
+                check('chat review: '+label, 'กรุณาตรวจสอบ' in reply)
+                check('chat amount: '+label, has_money(reply, expected))
+                check('chat date: '+label, 'วันที่: '+day in reply)
+                if account := case.get('account'):
+                    check('chat account: '+label, 'บัญชี: '+account in reply.splitlines())
+                if category := case.get('category'):
+                    check('chat category: '+label, 'หมวด: '+category in reply.splitlines())
             started=time.monotonic()
             upload=call('POST',base+'/attachments',files={'file':('private-receipt.jpg',data,'image/jpeg')},data={'text':'ค่าใช้จ่าย'})
             diagnostics={};status='direct'
@@ -140,7 +167,8 @@ def main():
                     if time.monotonic()-started>125:raise RuntimeError('Receipt evaluation timed out')
                     time.sleep(.25)
             proposal=next((p for p in call('GET',base+'/proposals') if p.get('attachment_id')==upload['id']),None)
-            check('inbox paid/date: '+label,proposal is not None and proposal['amount']==expected and proposal.get('occurred_on')==day)
+            check('inbox amount: '+label, proposal is not None and proposal['amount']==expected)
+            check('inbox date: '+label, proposal is not None and proposal.get('occurred_on')==day)
             check('no receipt auto-post: '+label,report()['total']==before)
             results.append(dict(user='Inbox receipt upload',answer='[private receipt details omitted]',status=status,seconds=round(time.monotonic()-started,2),before=before,after=report()['total'],diagnostics=diagnostics))
             save()

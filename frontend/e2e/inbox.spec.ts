@@ -10,7 +10,7 @@ async function prepare(page:Page,beforeOpen?:(base:string)=>Promise<void>){
  await page.goto('/inbox?workspace='+ws.id);
  await expect(page.getByRole('heading',{name:'จากสลิป เป็นรายการพร้อมตรวจ'})).toBeVisible();
  await expect(page.getByRole('combobox',{name:'การประมวลผลข้อความและสลิป'})).toHaveCount(0);
- await expect(page.getByText('ใช้ AI ตามการตั้งค่าของ workspace นี้',{exact:true})).toBeVisible();
+ await expect(page.locator('.inbox-privacy')).toContainText(/(?:เปิด|ปิด) Cloud AI/);
  return '/api/workspaces/'+ws.id;
 }
 test('receipt and caption stay local until submitted, then create an unposted review draft',async({page})=>{

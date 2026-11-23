@@ -1,7 +1,9 @@
 import type { NextConfig } from "next";
+import packageInfo from "./package.json";
 const config: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  env: { NEXT_PUBLIC_APP_VERSION: packageInfo.version },
   async rewrites() {
     return [
       {

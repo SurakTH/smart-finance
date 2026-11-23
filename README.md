@@ -6,7 +6,7 @@
   <a href="https://github.com/SurakTH/smart-finance/actions/workflows/pipeline.yml"><img src="https://github.com/SurakTH/smart-finance/actions/workflows/pipeline.yml/badge.svg" alt="Smart Finance CI status" /></a>
 </div>
 
-[Meet the assistant](#meet-the-assistant) · [Explore the app](#explore-the-app) · [How it works](#how-it-works) · [Install](#install) · [คู่มือภาษาไทย](docs/README.md)
+[Meet the assistant](#meet-the-assistant) · [Explore the app](#explore-the-app) · [How it works](#how-it-works) · [Install](#install) · [Release notes](CHANGELOG.md) · [คู่มือภาษาไทย](docs/README.md)
 
 ![Smart Finance AI Chat showing a ฿75 coffee expense draft and asking for confirmation](docs/media/assistant-review.webp)
 

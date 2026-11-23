@@ -10,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select,delete
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 from .db import get_db
 from .ledger import get_scoped, post
@@ -31,6 +31,7 @@ ALIASES={
     'kind':['type','kind','ประเภท'],
     'category':['category','หมวดหมู่','หมวด'],
     'reference':['reference','transaction id','reference no','เลขที่รายการ','รหัสรายการ'],
+    'balance':['balance','running balance','closing balance','ยอดคงเหลือ','ยอดคงเหลือ (บาท)','ยอดปิดงวด'],
 }
 KINDS={'expense':'expense','รายจ่าย':'expense','debit':'expense','withdrawal':'expense','income':'income','รายรับ':'income','credit':'income','deposit':'income'}
 
@@ -92,8 +93,8 @@ def normalized(rows,mapping,date_format,categories):
         try:
             get=lambda key:row.get(mapping.get(key,''),'').strip()
             item['description']=get('description')
+            item['occurred_on']=occurred=day(get('date'),date_format)
             if not item['description'] or len(item['description'])>300:raise ValueError('รายละเอียดต้องมี 1–300 ตัวอักษร')
-            occurred=day(get('date'),date_format)
             if mapping.get('debit') or mapping.get('credit'):
                 debit=amount(get('debit')) or 0;credit=amount(get('credit')) or 0
                 if debit<0 or credit<0 or bool(debit)==bool(credit):raise ValueError('ต้องมีเงินเข้าหรือเงินออกเพียงด้านเดียวและมากกว่า 0')
@@ -111,9 +112,15 @@ def normalized(rows,mapping,date_format,categories):
             if len(reference)>200:raise ValueError('รหัสอ้างอิงยาวเกินไป')
             fingerprint=hashlib.sha256(('reference:'+reference if reference else f'{signature}:{occurrences[signature]}').encode()).hexdigest()
             matches=[c for c in categories if c.name==get('category') and c.kind==kind]
-            item.update(occurred_on=occurred,kind=kind,amount=value,digest=fingerprint,category_id=matches[0].id if len(matches)==1 else None)
+            item.update(kind=kind,amount=value,digest=fingerprint,category_id=matches[0].id if len(matches)==1 else None)
         except (ValueError,TypeError):
             item['error']='ตรวจวันที่ จำนวนเงิน รายละเอียด และประเภทของแถวนี้ (รองรับรายรับ/รายจ่ายเท่านั้น)'
+        balance_column = mapping.get('balance')
+        if balance_column and item.get('occurred_on'):
+            try:
+                item['balance'] = amount(row[balance_column])
+            except ValueError:
+                item['balance_error'] = 'อ่านยอดคงเหลือไม่ได้'
         out.append(item)
     return out
 
@@ -150,9 +157,38 @@ async def preview(wid:str,file:UploadFile=File(...),account_id:str=Form(...),map
     for r in rows:
         if not r.get('error') and fingerprints[r['digest']]>1:r['error']='รหัสอ้างอิงซ้ำในไฟล์ กรุณาตรวจแถวนี้'
     for item in rows:item['duplicate']=duplicate(db,wid,account.id,item)
-    batch=StatementImport(workspace_id=wid,user_id=member.user_id,account_id=account.id,rows=rows)
+    import_rows = [{key: value for key, value in item.items() if key not in ('balance', 'balance_error')}
+                   for item in rows]
+    batch=StatementImport(workspace_id=wid,user_id=member.user_id,account_id=account.id,rows=import_rows)
     db.add(batch);db.flush()
     return {'id':batch.id,'rows':rows,'account_id':account.id,'expires_at':batch.created_at+86400}
+
+
+@router.get('/reconciliation')
+def reconciliation(
+    wid: str, account_id: str, start: date, end: date,
+    member: Membership = Depends(workspace_member),
+    db: Session = Depends(get_db, scope='function'),
+):
+    if start > end:
+        fail('วันเริ่มต้นต้องไม่เกินวันสิ้นสุด')
+    account = get_scoped(db, Account, wid, account_id)
+    if account.kind != 'asset':
+        fail('เลือกบัญชีเงินสำหรับกระทบยอด')
+    before_period = Entry.occurred_on < start.isoformat()
+    amount_in = case((~before_period & (Line.signed_amount > 0), Line.signed_amount), else_=0)
+    amount_out = case((~before_period & (Line.signed_amount < 0), -Line.signed_amount), else_=0)
+    opening, incoming, outgoing = db.execute(
+        select(
+            func.coalesce(func.sum(case((before_period, Line.signed_amount), else_=0)), 0),
+            func.coalesce(func.sum(amount_in), 0),
+            func.coalesce(func.sum(amount_out), 0),
+        ).join(Entry, (Entry.id == Line.entry_id) & (Entry.workspace_id == Line.workspace_id))
+        .where(Line.workspace_id == wid, Line.account_id == account.id,
+               Entry.occurred_on <= end.isoformat(), active_entry(wid))
+    ).one()
+    return dict(opening=int(opening), incoming=int(incoming), outgoing=int(outgoing),
+                closing=int(opening + incoming - outgoing))
 
 
 class Selection(BaseModel):

@@ -1,6 +1,6 @@
 import hashlib
 import secrets
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Response
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError, InvalidHashError
 from redis import Redis
@@ -8,11 +8,11 @@ from sqlalchemy.orm import Session as DBSession
 from sqlalchemy import select
 from .db import get_db
 from .models import User, Session, Membership, Workspace, now
-from .config import REDIS_URL
+from . import config
 
 hasher = PasswordHasher()
 dummy_hash = hasher.hash(secrets.token_hex(32))
-redis = Redis.from_url(REDIS_URL, socket_connect_timeout=2, socket_timeout=2)
+redis = Redis.from_url(config.REDIS_URL, socket_connect_timeout=2, socket_timeout=2)
 
 def digest(text): return hashlib.sha256(text.encode()).hexdigest()
 
@@ -30,10 +30,33 @@ def login_limit(identity):
     if count > 15: raise HTTPException(429, 'กรุณารอ 15 นาทีก่อนลองใหม่')
 
 def current_user(request: Request, db: DBSession = Depends(get_db, scope='function')):
-    token = request.cookies.get('sf_session', '')
-    session = db.get(Session, digest(token))
+    session = db.get(Session, session_hash(request))
     if not session or session.expires <= now(): raise HTTPException(401, 'กรุณาเข้าสู่ระบบ')
     return db.get(User, session.user_id)
+
+
+def session_hash(request):
+    return digest(request.cookies.get('sf_session', ''))
+
+
+def locked_account(db, user, request):
+    # Recheck the session after the user lock: password changes revoke waiting requests.
+    locked = db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
+    session = db.get(Session, session_hash(request), populate_existing=True)
+    if not session or session.user_id != user.id or session.expires <= now():
+        raise HTTPException(401, 'กรุณาเข้าสู่ระบบใหม่')
+    return locked
+
+
+def issue_session(db, user_id: str, request: Request, response: Response):
+    token = secrets.token_urlsafe(48)
+    created_at = now()
+    lifetime = 86400 * 7
+    user_agent = request.headers.get('user-agent', '').strip()[:250].replace('\x00', '') or None
+    db.add(Session(token_hash=digest(token), user_id=user_id, expires=created_at+lifetime,
+                   created_at=created_at, user_agent=user_agent))
+    response.set_cookie('sf_session', token, httponly=True, secure=config.COOKIE_SECURE,
+                        samesite='strict', max_age=lifetime, path='/')
 
 def workspace_member(wid: str, request: Request, user: User = Depends(current_user), db: DBSession = Depends(get_db, scope='function')):
     # Reads authorize against committed membership without waiting for inference.

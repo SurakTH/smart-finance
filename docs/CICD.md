@@ -28,6 +28,14 @@
 
 Source ของแต่ละ release อยู่ `<LOCAL_DEPLOY_PATH>/releases/<sha>`; `.env` และ backups ยังคงอยู่ที่โฟลเดอร์แอปเดิม ใช้ Compose project `smart-finance` และ volumes เดิม ไม่แก้ checkout เดิมบน server; `<LOCAL_DEPLOY_PATH>/current-commit` บอกเวอร์ชันที่ deploy ผ่าน health แล้ว หาก backup ล้มก่อน migration จะเปิดตัวเขียนข้อมูลเดิมกลับ หาก migrate/health ล้มจะหยุดรายงาน failure และเก็บ backup ไม่ restore/downgrade อัตโนมัติ อาจมี downtime ช่วงอัปเกรด
 
+### สำรองนอกเครื่องและซ้อมกู้คืน
+
+รัน `bash scripts/backup_offsite.sh` จากโฟลเดอร์ release ด้วย Compose project และค่า Compose เดียวกับเครื่องนั้น ตั้ง `SF_BACKUP_MOUNT` เป็นจุด mount ของพื้นที่สำรองบนอีกเครื่อง และ `SF_BACKUP_RECIPIENT` เป็น fingerprint เต็มของ GPG public key ที่นำเข้าไว้ในบัญชีที่รันงาน เก็บ private key บนเครื่องกู้คืน สคริปต์รวม PostgreSQL dump และ `.env` เป็นไฟล์เข้ารหัสก่อนนำเข้าโฟลเดอร์ปลายทาง และส่ง exit status ที่ไม่เป็นศูนย์เมื่อ mount หายหรือสำรองไม่สำเร็จ
+
+ตั้งเวลารันตามจำนวนชั่วโมงของข้อมูลที่ยอมเสียได้ หากใช้ systemd timer ให้ตั้ง `OnFailure=` ของ service ให้เรียกช่องทางแจ้งเตือนของเครื่อง และรัน `bash scripts/check_operations.sh` จากมอนิเตอร์แยกตามรอบเดียวกับที่ใช้ตรวจบริการ ตัวตรวจส่ง exit status ที่ไม่เป็นศูนย์เมื่อไฟล์เข้ารหัสล่าสุดเก่ากว่า `SF_MAX_BACKUP_AGE_MINUTES` (ค่าเริ่มต้น 1,500 นาที) หรือ worker หยุดหรือไม่ healthy Worker ที่อ่านคิวไม่ได้หรือมีงานค้างเกินช่วงที่กำหนดจะหยุดอัปเดต heartbeat ภายใน container
+
+ซ้อมบนเครื่องกู้คืนที่มี Docker project และ volume แยก ใช้ release ที่ตรงกับ dump และคลายไฟล์ด้วย private key ลงในโฟลเดอร์สิทธิ์ `0700` จากนั้นใช้ `python3 scripts/verify_restore.py --dump /secure/drill/database.dump --standalone` ตรวจ migration schema และรายการบัญชีสมดุล สคริปต์กู้ลงฐานข้อมูลชื่อสุ่มและลบเมื่อเสร็จ สำหรับการซ้อมตั้งแอปเต็มชุด ให้กู้ลง PostgreSQL เปล่าของเครื่องกู้คืน ใช้ค่า `ENCRYPTION_KEY` และรหัสฐานข้อมูลจาก `deployment.env` แล้วตรวจการเข้าสู่ระบบ ยอดบัญชี และ export ปิด Telegram และการส่งอีเมลในห้องซ้อม จดเวลาตั้งแต่เริ่มจนเปิดแอปได้ และเวลา backup ล่าสุดเพื่อประเมินข้อมูลที่ต้องนำกลับมาลงซ้ำ
+
 ปิดอัปเดตอัตโนมัติได้โดยเปลี่ยน `AUTO_DEPLOY=false` การตั้ง runner/variables และ deploy จริงบน Ubuntu ต้องทำตามขั้นตอนนี้ก่อน ไม่ได้เปิดไว้โดยอัตโนมัติจากการ push source
 
 ## ทางเลือก: CI อัตโนมัติ + อัปเดตด้วย pull

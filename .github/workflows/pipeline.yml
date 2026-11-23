@@ -36,6 +36,8 @@ jobs:
       - name: Prepare ephemeral configuration
         run: python3 scripts/configure.py
       - name: Build and start isolated app
+        env:
+          SF_BUILD_SHA: ${{ github.sha }}
         run: docker compose up -d --build --wait --wait-timeout 180
       - name: PostgreSQL tests and migration checks
         run: python3 scripts/test_docker.py
@@ -48,6 +50,8 @@ jobs:
         run: python3 scripts/seed_demo.py
       - name: Desktop and mobile browser tests
         working-directory: frontend
+        env:
+          SF_BUILD_SHA: ${{ github.sha }}
         run: |
           # Ubuntu 24.04 runners ship Chrome and its system dependencies.
           SF_CHROME_PATH="$(command -v google-chrome)"
@@ -95,9 +99,13 @@ jobs:
           repo="${REPOSITORY,,}"
           for service in backend web; do
             context="$service"
-            if [[ "$service" == web ]]; then context=frontend; fi
+            build_args=()
+            if [[ "$service" == web ]]; then
+              context=frontend
+              build_args+=(--build-arg "NEXT_PUBLIC_BUILD_SHA=$GITHUB_SHA")
+            fi
             image="ghcr.io/$repo/$service:$GITHUB_SHA-$ARCH"
-            docker build --platform "linux/$ARCH" -t "$image" "$context"
+            docker build --platform "linux/$ARCH" "${build_args[@]}" -t "$image" "$context"
             docker push "$image"
           done
       - name: Remove registry session

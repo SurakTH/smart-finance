@@ -5,6 +5,7 @@ import {ImagePlus,Inbox,Search,ShieldCheck,Sparkles,X,RefreshCw,FileCheck2} from
 import {Button} from './ui/button';
 import {ReceiptDetails,type ReceiptInfo} from './receipt-details';
 import {imageInputError,transferredFiles} from '../lib/chat-images';
+import {CloudAiNotice} from './cloud-ai-notice';
 
 type Draft={id:string;description:string;amount:number|null;kind:string;source:string;attachment_id?:string|null;occurred_on?:string|null;receipt?:ReceiptInfo|null};
 type Work={id:string;task?:string;status:string;message?:string|null;error:string|null};
@@ -33,7 +34,7 @@ export function AIInbox({base,drafts,jobs,busy,onSubmit,onReview,onReject,onRefr
     <div className="inbox-compose-actions"><Button type="button" variant="outline" disabled={busy} onClick={()=>input.current?.click()}><ImagePlus size={18}/>{file?'เปลี่ยนรูป':'แนบสลิป'}</Button><span className="inbox-file-hint muted">วางรูป / ลากมาวาง · JPG, PNG, WebP ≤ 8 MB</span><Button disabled={busy||(!file&&!text.trim())}><Sparkles size={17}/>{busy?'กำลังส่ง…':file?'อ่านสลิปและสร้างร่าง':'สร้างข้อเสนอ'}</Button></div>
     <input ref={input} hidden tabIndex={-1} aria-label="อัปโหลดสลิป" type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={e=>{if(e.target.files?.length)select(Array.from(e.target.files));e.target.value='';}}/>
    </form>
-   <div className="inbox-privacy"><ShieldCheck size={17}/><span>ใช้ AI ตามการตั้งค่าของ workspace นี้</span><Link href="/ai-settings">ตั้งค่า AI</Link><span>ตรวจร่างก่อนบันทึกเสมอ</span></div>
+   <div className="inbox-privacy"><ShieldCheck size={17}/><CloudAiNotice base={base} inbox/><Link href="/ai-settings">ตั้งค่า AI</Link><span>ตรวจร่างก่อนบันทึกเสมอ</span></div>
   </section>
   {active.length>0&&<div className="inbox-progress" role="status"><RefreshCw size={18}/><div><strong>กำลังอ่าน {active.length} งาน</strong><p>อ่านเสร็จแล้วร่างจะปรากฏด้านล่าง ออกจากหน้านี้ได้</p></div></div>}
   {failed.length>0&&<div className="inbox-failures"><details><summary>มีงานอ่านไม่สำเร็จ {failed.length} งาน</summary>{failed.map(j=><div key={j.id}><p>{j.message||'อ่านข้อมูลไม่สำเร็จ ลองแนบรูปใหม่ หรือกรอกรายการเองได้'}</p><Button size="sm" variant="ghost" onClick={()=>setDismissed(old=>[...old,j.id])}>รับทราบ</Button></div>)}<p className="small muted">หากยังไม่มีร่าง ส่งรูปเดิมพร้อมรายละเอียดอีกครั้งได้</p><Link href="/ai-settings">ตรวจการตั้งค่า AI สำหรับอ่านสลิป</Link></details></div>}

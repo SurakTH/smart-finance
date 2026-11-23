@@ -1,8 +1,15 @@
 """A waiting provider must not block authenticated reads of committed state."""
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
 from sqlalchemy import select
+from app.bootstrap import create_user
 from app.db import SessionLocal
-from app.models import Workspace
+from app.main import app
+from app.models import Membership, Workspace
 from app.worker import run_once
 from test_chat_actions import setup
 from test_chat_stop import pending
@@ -25,6 +32,51 @@ def test_workspace_reads_complete_while_worker_waits_for_ai(actor,monkeypatch,pg
     transport(monkeypatch,handler);pending(c,b,cid,'สวัสดี คุยกับฉันหน่อย')
     while run_once():pass
     assert 'หน้าเว็บยังเปิดดูข้อมูล' in c.get(b+f'/conversations/{cid}/messages').json()[-1]['content']
+
+
+def test_two_users_can_read_their_ledgers_while_both_chat_workers_wait(actor, monkeypatch, pg_only):
+    first, first_id, _, first_path, first_chat = setup(actor)
+    with SessionLocal.begin() as db:
+        user = create_user(db, uuid4().hex+'@test.local', 'secure-test-password')
+        second_id = db.scalar(select(Membership.workspace_id).where(Membership.user_id == user.id))
+    second_path = f'/workspaces/{second_id}'
+    entered = Barrier(3)
+    release = Event()
+
+    def handler(_):
+        entered.wait(timeout=10)
+        assert release.wait(10)
+        return reply('รอพร้อมกันได้ค่ะ')
+
+    transport(monkeypatch, handler)
+    provider(first_id)
+    provider(second_id)
+    with TestClient(app, base_url='https://testserver', headers={'X-SF-Request': '1'}) as second:
+        assert second.post('/auth/login', json={'email': user.email, 'password': 'secure-test-password'}).status_code == 200
+        second_chat = second.post(second_path+'/conversations', json={}).json()['id']
+        pending(first, first_path, first_chat, 'สวัสดี คุยกับฉันหน่อย')
+        pending(second, second_path, second_chat, 'สวัสดี คุยกับฉันหน่อย')
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            workers = [pool.submit(run_once) for _ in range(2)]
+            try:
+                entered.wait(timeout=10)
+
+                def read_ledger(client, path):
+                    started = time.monotonic()
+                    result = client.get(path+'/transaction-report')
+                    return result, time.monotonic()-started
+
+                reads = [pool.submit(read_ledger, client, path) for client, path in ((first, first_path), (second, second_path))]
+                durations = []
+                for read in reads:
+                    response, duration = read.result(timeout=3)
+                    assert response.status_code == 200 and response.json()['total'] == 0
+                    assert duration < 2
+                    durations.append(duration)
+                print('Ledger reads while two chat jobs waited: '+', '.join(f'{duration*1000:.0f} ms' for duration in durations))
+            finally:
+                release.set()
+            assert all(worker.result(timeout=5) for worker in workers)
 
 
 def test_read_snapshot_still_denies_archived_workspace_and_removed_membership(actor):

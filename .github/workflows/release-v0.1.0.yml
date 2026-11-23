@@ -1,0 +1,92 @@
+name: Publish Smart Finance v0.1.0
+on:
+  push:
+    tags: ['v0.1.0']
+permissions:
+  contents: read
+concurrency:
+  group: release-v0.1.0
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/tags/v0.1.0' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    permissions:
+      actions: read
+      contents: write
+      statuses: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Publish this beta after the VPS deployment succeeds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=v0.1.0
+          repo=$GITHUB_REPOSITORY
+          commit=$(git rev-parse 'HEAD^{commit}')
+          workflow_url="$GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID"
+          notes=$(mktemp)
+          report() {
+            gh api "repos/$repo/statuses/$commit" -f state="$1" -f context="release/$tag" \
+              -f description="$2" -f target_url="$3" >/dev/null
+          }
+          cleanup() {
+            result=$?
+            rm -f -- "$notes"
+            if (( result != 0 )); then
+              report failure 'Release blocked. Open the release workflow for details.' "$workflow_url" || true
+            fi
+          }
+          trap cleanup EXIT
+          require_main() {
+            if [[ "$(gh api "repos/$repo/commits/main" --jq '.sha')" != "$commit" ]]; then
+              echo 'v0.1.0 must point to the current main commit' >&2
+              exit 1
+            fi
+          }
+          report pending 'Waiting for the production pipeline for this commit.' "$workflow_url"
+          require_main
+          awk '/^## v0\.1\.0( |$)/ {show=1; next} show && /^## / {exit} show {print}' CHANGELOG.md > "$notes"
+          grep -q '[^[:space:]]' "$notes"
+
+          deploy_url=''
+          for (( attempts=0; attempts<120; attempts++ )); do
+            run=$(gh api "repos/$repo/actions/workflows/pipeline.yml/runs?branch=main&head_sha=$commit&per_page=10" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty |
+                    [.id, .status, (.conclusion // "-"), .html_url] | @tsv')
+            IFS=$'\t' read -r run_id status conclusion run_url <<< "$run"
+            if [[ "$status" == completed ]]; then
+              if [[ "$conclusion" != success ]]; then
+                echo "Production pipeline ended with $conclusion: $run_url" >&2
+                exit 1
+              fi
+              healthy=$(gh api "repos/$repo/actions/runs/$run_id/jobs?per_page=100" \
+                --jq 'any(.jobs[]; (.name == "deploy-home" or .name == "deploy") and .conclusion == "success")')
+              if [[ "$healthy" != true ]]; then
+                echo "Production deployment did not succeed: $run_url" >&2
+                exit 1
+              fi
+              deploy_url=$run_url
+              break
+            fi
+            sleep 10
+          done
+          if [[ -z "$deploy_url" ]]; then
+            echo 'Timed out waiting for a healthy production deployment' >&2
+            exit 1
+          fi
+
+          require_main
+          printf '\n[Verified production deployment](%s)\n' "$deploy_url" >> "$notes"
+          if ! gh release view "$tag" --repo "$repo" --json url >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$repo" --verify-tag --prerelease \
+              --title 'Smart Finance v0.1.0 (Self-hosted beta)' --notes-file "$notes"
+          fi
+          release_url=$(gh release view "$tag" --repo "$repo" --json url --jq '.url')
+          report success 'GitHub Release published after the VPS deployment passed.' "$release_url"
+          echo "Published $release_url from $commit after $deploy_url"

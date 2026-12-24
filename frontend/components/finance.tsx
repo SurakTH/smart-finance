@@ -437,10 +437,11 @@ export default function Finance() {
     });
   }
   const hasPendingJobs = jobs.some((j) => j.status === "pending");
+  const hasLiveDraft = Boolean(liveDraft);
   useEffect(() => {
     // Eliminate permanent 2.5s idle polling when SSE is healthy!
-    // Only poll when jobs are pending without a healthy SSE stream, or on /inbox.
-    const needsChatFallback = path === "/assistant" && Boolean(cid) && hasPendingJobs && !streamConnected;
+    // Only poll when jobs or an unconfirmed live draft are active without a healthy SSE stream, or on /inbox.
+    const needsChatFallback = path === "/assistant" && Boolean(cid) && (hasPendingJobs || hasLiveDraft) && !streamConnected;
     const needsOtherPoll = (path !== "/assistant" && hasPendingJobs) || path === "/inbox";
     if (!needsChatFallback && !needsOtherPoll) return;
     let cancelled = false;
@@ -451,7 +452,7 @@ export default function Finance() {
       } catch {}
     }, path === "/inbox" && !hasPendingJobs ? 10000 : 2500);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [hasPendingJobs, streamConnected, refresh, cid, base, path, focusMessage]);
+  }, [hasPendingJobs, hasLiveDraft, streamConnected, refresh, cid, base, path, focusMessage]);
   async function run(action: () => Promise<void>) {
     setBusy(true);
     setError("");

@@ -17,6 +17,7 @@ test('chat reviews before typed confirmation, prevents replay and preserves corr
  // Transport fixture for an unrelated pending workspace job; confirmation still
  // goes through the real authenticated API and changes the real test ledger.
  let unrelatedSeen=false;await page.route('**/workspaces/'+ws.id+'/jobs',route=>{unrelatedSeen=true;return route.fulfill({json:[{id:'other-pending-job',task:'extract',status:'pending',error:null}]});});
+ await page.goto(`/assistant?workspace=${ws.id}&conversation=${room.id}`);
  await expect.poll(()=>unrelatedSeen).toBe(true);
  // An unrelated Inbox job no longer displays this room's thinking indicator.
  await expect(page.getByRole('status').filter({hasText:'กำลังเตรียมคำตอบ'})).not.toBeVisible();

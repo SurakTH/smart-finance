@@ -305,7 +305,7 @@ def call_model(db, job):
         return proposals or [ProposalInput(description='สลิปรอตรวจสอบ — ยังไม่ได้อ่านยอดเงินจริง')], True
     publish(job, 'start')
     if has_images:
-        return 'ตอนนี้ยังอ่านรูปนี้ไม่ได้ค่ะ ตรวจโมเดลงาน Chat ว่าเปิด “รับรูปภาพ” และรองรับภาพจริง หรือพิมพ์ยอดและรายละเอียดให้ฉันช่วยจดก่อนได้ (โหมดสาธิต)', True
+        return 'ตอนนี้ยังอ่านรูปนี้ไม่ได้ค่ะ ตรวจโมเดลงาน Chat ว่าเปิด “รับรูปภาพ” และรองรับภาพจริง หรือพิมพ์ยอดและรายละเอียดให้ฉันช่วยจดก่อนได้ ยังไม่ได้บันทึกยอดเงินค่ะ (โหมดสาธิต)', True
     room = room or get_scoped(db, Conversation, job.workspace_id, job.payload['conversation_id'])
     pending = (room.capture_context or {}).get('pending', {})
     if pending.get('expires', 0) > now() and pending.get('question'):

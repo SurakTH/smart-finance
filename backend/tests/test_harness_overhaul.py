@@ -356,7 +356,7 @@ def test_worker_scope_lock_key_wakeup_and_redis_stop(monkeypatch):
 
     store = {}
     chat_stop._redis_backoff_until = 0.0
-    monkeypatch.setattr(chat_stop.redis, 'setex', lambda k, ttl, v: store.__setitem__(k, v) or True)
+    monkeypatch.setattr(chat_stop.redis, 'set', lambda k, v, ex=None: store.__setitem__(k, v) or True)
     monkeypatch.setattr(chat_stop.redis, 'get', lambda k: store.get(k))
     monkeypatch.setattr(chat_stop.redis, 'publish', lambda *a, **kw: 1)
     chat_stop.signal_stop('job-xyz')

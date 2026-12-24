@@ -164,8 +164,6 @@ def call_model(db, job):
     client = None
 
     for provider_index, p in enumerate(providers):
-        if client is None:
-            client = http_client()
         if provider_index:
             record(job, 'fallback', provider_id=p.id, status='ok')
         check_stop(job, True)
@@ -196,6 +194,8 @@ def call_model(db, job):
             if remaining <= 0:
                 break
             try:
+                if client is None:
+                    client = http_client()
                 if job.payload.get('attachment_id') and (assistant or job.task == 'extract'):
                     from . import receipt_reader
                     if assistant and not db.scalar(

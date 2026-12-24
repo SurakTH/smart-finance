@@ -35,7 +35,7 @@ def signal_stop(job_id: str):
     if not _redis_available():
         return
     try:
-        redis.setex(stop_key(job_id), 300, '1')
+        redis.set(stop_key(job_id), '1', ex=300)
         redis.publish(stop_channel(job_id), '1')
     except Exception:
         _mark_redis_down()

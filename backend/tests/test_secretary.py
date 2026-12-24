@@ -21,7 +21,7 @@ def provider(w,**values):
 
 
 def transport(monkeypatch,handler):
-    real=httpx.Client
+    from httpx._client import Client as real
     def with_document_stage(request):
         body=json.loads(request.content)
         if body.get('response_format',{}).get('json_schema',{}).get('name')=='receipt_reading':

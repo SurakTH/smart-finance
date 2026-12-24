@@ -17,7 +17,7 @@ from .ledger import initialize_workspace, post, get_scoped, account_balances
 
 from .reporting import transaction_report, monthly_report, active_entry, insights_report
 
-app = FastAPI(title='Smart Finance', version='0.1.0', docs_url='/docs')
+app = FastAPI(title='Smart Finance', version='0.2.0', docs_url='/docs')
 
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler

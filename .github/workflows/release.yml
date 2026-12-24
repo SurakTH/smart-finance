@@ -1,15 +1,15 @@
-name: Publish Smart Finance v0.1.0
+name: Publish Smart Finance Release
 on:
   push:
-    tags: ['v0.1.0']
+    tags: ['v*.*.*']
 permissions:
   contents: read
 concurrency:
-  group: release-v0.1.0
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.ref == 'refs/tags/v0.1.0' && !github.event.deleted
+    if: startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     permissions:
@@ -20,13 +20,18 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Publish this beta after the VPS deployment succeeds
+      - name: Publish release after the production pipeline succeeds
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
-          tag=v0.1.0
+          tag="$TAG_NAME"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag format: $tag" >&2
+            exit 1
+          fi
           repo=$GITHUB_REPOSITORY
           commit=$(git rev-parse 'HEAD^{commit}')
           workflow_url="$GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID"
@@ -45,13 +50,17 @@ jobs:
           trap cleanup EXIT
           require_main() {
             if [[ "$(gh api "repos/$repo/commits/main" --jq '.sha')" != "$commit" ]]; then
-              echo 'v0.1.0 must point to the current main commit' >&2
+              echo "$tag must point to the current main commit" >&2
               exit 1
             fi
           }
           report pending 'Waiting for the production pipeline for this commit.' "$workflow_url"
           require_main
-          awk '/^## v0\.1\.0( |$)/ {show=1; next} show && /^## / {exit} show {print}' CHANGELOG.md > "$notes"
+          awk -v tag="$tag" '
+            index($0, "## " tag) == 1 && (length($0) == length("## " tag) || substr($0, length("## " tag) + 1, 1) == " ") { show=1; next }
+            show && /^## / { exit }
+            show { print }
+          ' CHANGELOG.md > "$notes"
           grep -q '[^[:space:]]' "$notes"
 
           deploy_url=''
@@ -83,10 +92,13 @@ jobs:
 
           require_main
           printf '\n[Verified production deployment](%s)\n' "$deploy_url" >> "$notes"
+          release_args=(--repo "$repo" --verify-tag --title "Smart Finance $tag" --notes-file "$notes")
+          if [[ "$tag" =~ ^v0\. || "$tag" == *-* ]]; then
+            release_args+=(--prerelease)
+          fi
           if ! gh release view "$tag" --repo "$repo" --json url >/dev/null 2>&1; then
-            gh release create "$tag" --repo "$repo" --verify-tag --prerelease \
-              --title 'Smart Finance v0.1.0 (Self-hosted beta)' --notes-file "$notes"
+            gh release create "$tag" "${release_args[@]}"
           fi
           release_url=$(gh release view "$tag" --repo "$repo" --json url --jq '.url')
-          report success 'GitHub Release published after the VPS deployment passed.' "$release_url"
+          report success 'GitHub Release published after the production deployment passed.' "$release_url"
           echo "Published $release_url from $commit after $deploy_url"

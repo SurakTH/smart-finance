@@ -47,7 +47,7 @@ def test_synthetic_scenarios_use_real_provider_tools_but_never_finance_records(l
         if case in ('transaction','followup','receipt'):
             if case=='receipt':assert any(isinstance(m['content'],list) and m['content'][1]['image_url']['url'].startswith('data:image/png;base64,') for m in body['messages'])
             answer=tool('prepare_transaction',dict(intent='create',kind='expense',description='กาแฟ',amount=12500 if case=='receipt' else 8000,account_id=CASH,category_id=FOOD,occurred_on=today().isoformat()))
-        elif len(calls)==1:answer=tool('lookup_workspace',{'queries':[{'resource':'balances'}]}) if case=='balance' else tool('query_finance',{'operation':'monthly_analysis'})
+        elif len(calls)==1:answer=tool('lookup_workspace',{'queries':[{'resource':'balances'}]}) if case=='balance' else tool('fetch_finance',{'resource':'summary'})
         else:answer={'content':'เงินรวม 1,234.56 บาท หนี้ 234.56 สุทธิ 1,000 บาทค่ะ' if case=='balance' else 'เดือนนี้ใช้ไป 450.00 บาทค่ะ'}
         return httpx.Response(200,json={'choices':[{'message':answer}],'usage':{'prompt_tokens':70,'completion_tokens':25}})
     transport(monkeypatch,handler);before=counts(w);jid=start(c,b,case,pid)
@@ -169,7 +169,7 @@ def test_lab_accepts_empty_optional_lookup_fields_and_default_discovery(lab,monk
     c,w,u,b,cid,pid=lab;calls=[]
     def handler(req):
         body=json.loads(req.content);calls.append(body)
-        assert len(body['tools'])==(3 if case=='balance' else 2)
+        assert len(body['tools'])==2
         if len(calls)==1:
             query={'resource':'balances' if case=='balance' else 'preferences','q':None,'kind':'','month':'','cursor':'','limit':None}
             answer=tool('lookup_workspace',{'queries':[query]})
@@ -240,10 +240,14 @@ def test_output_limit_distinguished_for_stream_and_json():
     assert diagnose(failure.value)=='output_limit'
 
 
-@pytest.mark.parametrize('case,report',[('balance','balances'),('monthly','monthly')])
-def test_lab_verified_summary_tool(lab,monkeypatch,case,report):
-    c,w,u,b,cid,pid=lab
-    transport(monkeypatch,lambda req:httpx.Response(200,json={'choices':[{'message':tool('answer_finance_summary',{'report':report})}]}))
+@pytest.mark.parametrize('case,resource,text',[('balance','balances','ยอดสุทธิ 1,000.00 บาทค่ะ'),('monthly','summary','เดือนนี้ใช้ไป 450.00 บาทค่ะ')])
+def test_lab_verified_summary_tool(lab,monkeypatch,case,resource,text):
+    c,w,u,b,cid,pid=lab;calls=[]
+    def handler(req):
+        calls.append(1)
+        answer=tool('fetch_finance',{'resource':resource}) if len(calls)==1 else {'content':text}
+        return httpx.Response(200,json={'choices':[{'message':answer}]})
+    transport(monkeypatch,handler)
     before=counts(w);jid=start(c,b,case,pid);run_all()
     data=result(c,b,jid)['diagnostics']['test']
-    assert data['status']=='passed' and data['calls']==1 and counts(w)==before
+    assert data['status']=='passed' and data['calls']==2 and counts(w)==before

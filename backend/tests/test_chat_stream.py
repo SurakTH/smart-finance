@@ -16,7 +16,8 @@ def chunk(text):return {'choices':[{'delta':{'content':text},'finish_reason':Non
 def test_parser_bounds_finish_and_untrusted_text(monkeypatch):
     events=[];monkeypatch.setattr(chat_stream,'publish',lambda j,k,**kw:events.append((k,kw)))
     assert chat_stream.read_completion(response([chunk('สวัสดี '),chunk('<script>bad</script>'),'[DONE]']),fake_job())=='สวัสดี <script>bad</script>'
-    assert [e[1]['text'] for e in events]==['สวัสดี ','สวัสดี <script>bad</script>']
+    assert [e[1]['text'] for e in events]==['สวัสดี ','<script>bad</script>']
+    assert all(e[1].get('snapshot') is False for e in events)
     for parts in ([chunk('unfinished')],[chunk('x'*16001),'[DONE]'],['not-json'],[{'error':{'message':'secret'}}],[[]],[{'choices':[{'delta':{'content':42}}]}]):
         with pytest.raises(ValueError):chat_stream.read_completion(response(parts),fake_job())
     assert chat_stream.read_completion(response([chunk('ok'),{'choices':[{'delta':{},'finish_reason':'stop'}]}]),fake_job())=='ok'
@@ -73,6 +74,7 @@ def test_generator_rechecks_and_closes_resources(actor,monkeypatch):
     class Request:
         async def is_disconnected(self):return False
     monkeypatch.setattr(chat_stream,'AsyncRedis',Redis)
+    monkeypatch.setattr(chat_stream,'AUTH_CACHE_TTL_SECONDS',0)
     async def check():
         stream=chat_stream.events(Request(),token,wid,room)
         assert 'ready' in await anext(stream)

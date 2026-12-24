@@ -16,12 +16,37 @@ def normalize_months(text):
     for short,full in zip(MONTH_SHORT,MONTHS):text=text.replace(short,full)
     return text
 
+_WEEKDAYS=['จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์','อาทิตย์']
+_REL_PATTERN=re.compile(r'วัน(?:พฤหัสบดี|อังคาร|อาทิตย์|จันทร์|ศุกร์|เสาร์|พุธ)(?:ที่ผ่านมา|ที่แล้ว|ก่อน|ที่จะถึง|หน้า)?|(?:สัปดาห์|อาทิตย์)(?:ที่แล้ว|ก่อน|นี้)|เดือน(?:ที่แล้ว|ก่อน|นี้)|เมื่อวาน(?:นี้)?|วันนี้')
+
+def _relative_period(text):
+    matches=list(_REL_PATTERN.finditer(text))
+    if len(matches)!=1:return None
+    phrase=matches[0][0];current=today();question=None
+    if phrase.startswith('วัน') and phrase!='วันนี้':
+        day=next((n for n in _WEEKDAYS if phrase.startswith('วัน'+n)),None)
+        weekday=_WEEKDAYS.index(day)
+        if re.search(r'ที่จะถึง|หน้า$',phrase):
+            offset=(weekday-current.weekday())%7 or 7;start=end=current+timedelta(days=offset)
+        elif re.search(r'ที่ผ่านมา|ที่แล้ว|ก่อน$',phrase):
+            offset=(current.weekday()-weekday)%7 or 7;start=end=current-timedelta(days=offset)
+        else:
+            start=end=None;question=f'หมายถึงวัน{day}วันที่เท่าไรคะ?'
+    elif phrase=='วันนี้':start=end=current
+    elif phrase.startswith('เมื่อวาน'):start=end=current-timedelta(days=1)
+    elif phrase.startswith('เดือน'):
+        d=current if phrase=='เดือนนี้' else current.replace(day=1)-timedelta(days=1)
+        start,end=month_bounds(d.strftime('%Y-%m'))
+    else:
+        start=current-timedelta(days=current.weekday()+7*int(not phrase.endswith('นี้')))
+        end=start+timedelta(days=6)
+    return dict(phrase=phrase,start=start,end=end,question=question)
+
 def resolve_period(text,previous_texts=()):
     now=today()
     text=normalize_months(text)
     previous_texts=[normalize_months(t) for t in previous_texts]
-    from .assistant_questions import PATTERN
-    has_period=lambda t: bool(PATTERN.search(t) or re.search(r'\d{4}-\d{2}|เดือนนี้|เดือนที่แล้ว|เดือนก่อน|วันนี้|เมื่อวาน|ปี|\d+\s*เดือน',t) or any(m in t for m in MONTHS))
+    has_period=lambda t: bool(_REL_PATTERN.search(t) or re.search(r'\d{4}-\d{2}|เดือนนี้|เดือนที่แล้ว|เดือนก่อน|วันนี้|เมื่อวาน|ปี|\d+\s*เดือน',t) or any(m in t for m in MONTHS))
     source=text
     if not has_period(text) and any(w in text for w in ('แล้ว','ล่ะ','ละ','บัญชีไหน','มีอะไรบ้าง')):
         source=next((t for t in previous_texts if has_period(t)),text)
@@ -42,8 +67,7 @@ def resolve_period(text,previous_texts=()):
             year=int(match[0]) if match else now.year
             if year>2400: year-=543
             return month_bounds(f'{year:04}-{index:02}')
-    from .assistant_questions import relative_period
-    relative=relative_period(source)
+    relative=_relative_period(source)
     if relative:
         if relative['question']:raise ValueError('weekday requires a date')
         return relative['start'],relative['end']

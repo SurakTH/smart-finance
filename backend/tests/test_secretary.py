@@ -48,7 +48,7 @@ def test_normal_chat_uses_model_for_every_utterance_without_turning_examples_int
     say(c,b,cid,'วันนี้รู้สึกเหนื่อยจัง');assert run_once()
     assert 'วันนี้เป็นยังไง' in c.get(b+f'/conversations/{cid}/messages').json()[-1]['content']
     say(c,b,cid,'ขอตัวอย่างข้อมูลค่าอาหาร 200');assert run_once()
-    assert len(calls)==3 and any(m['content']=='วันนี้รู้สึกเหนื่อยจัง' for m in calls[-1]['messages'])
+    assert len(calls)==2 and any(m['content']=='วันนี้รู้สึกเหนื่อยจัง' for m in calls[-1]['messages'])
     with SessionLocal() as db:assert not db.scalar(select(ChatAction).where(ChatAction.conversation_id==cid))
     assert count(w)==0
 
@@ -216,12 +216,12 @@ def test_inbox_cannot_confirm_receipt_already_saved_from_chat(actor,monkeypatch)
 
 def test_streamed_read_tool_preserves_fragmented_call_id_without_exposing_arguments(monkeypatch):
     events=[];monkeypatch.setattr('app.chat_stream.publish',lambda *a,**kw:events.append(kw))
-    parts=[{'choices':[{'delta':{'tool_calls':[{'index':0,'id':'call_','function':{'name':'query_','arguments':'{"operation":'}}]}}]},
-           {'choices':[{'delta':{'reasoning_content':'private','tool_calls':[{'index':0,'id':'finance123','function':{'name':'finance','arguments':'"monthly_analysis"}'}}]},'finish_reason':'tool_calls'}]}]
+    parts=[{'choices':[{'delta':{'tool_calls':[{'index':0,'id':'call_','function':{'name':'fetch_','arguments':'{"resource":'}}]}}]},
+           {'choices':[{'delta':{'reasoning_content':'private','tool_calls':[{'index':0,'id':'finance123','function':{'name':'finance','arguments':'"summary"}'}}]},'finish_reason':'tool_calls'}]}]
     response=httpx.Response(200,text=''.join('data: '+json.dumps(p)+'\n\n' for p in parts)+'data: [DONE]\n\n')
     reply=read_stream(response,SimpleNamespace(payload={}))
-    assert reply.call_id=='call_finance123' and reply.tool_name=='query_finance'
-    assert json.loads(reply.draft)=={'operation':'monthly_analysis'} and events==[]
+    assert reply.call_id=='call_finance123' and reply.tool_name=='fetch_finance'
+    assert json.loads(reply.draft)=={'resource':'summary'} and events==[]
 
 
 @pytest.mark.parametrize('kind',['gemini','openrouter','groq','openai','compatible','ollama'])

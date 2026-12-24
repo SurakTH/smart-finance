@@ -50,7 +50,7 @@ def detail(db,wid,eid):
     return row
 
 
-def revise(db,wid,uid,eid,data):
+def revise(db,wid,uid,eid,data,*,allow_kind_change=False):
     ws=db.scalar(select(Workspace).where(Workspace.id==wid).with_for_update())
     if not ws or ws.archived_at is not None:raise HTTPException(409,'พื้นที่ถูกเก็บเข้าคลัง กรุณากู้คืนก่อนแก้ไข')
     fingerprint=hashlib.sha256(json.dumps({'original':eid,**data.model_dump(mode='json')},sort_keys=True).encode()).hexdigest()
@@ -65,7 +65,7 @@ def revise(db,wid,uid,eid,data):
     replacement=None
     if isinstance(data,CorrectionInput):
         tx=data.transaction
-        if tx.kind!=original.kind: raise HTTPException(422,'การแก้ไขต้องใช้ประเภทรายการเดิม')
+        if tx.kind!=original.kind and not allow_kind_change: raise HTTPException(422,'การแก้ไขต้องใช้ประเภทรายการเดิม')
         if db.scalar(select(Entry.id).where(Entry.workspace_id==wid,Entry.idempotency_key==str(tx.idempotency_key))):
             raise HTTPException(409,'รหัสรายการทดแทนถูกใช้แล้ว')
         opening_account=None

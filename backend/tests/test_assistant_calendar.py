@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from app.assistant_calendar import normalize,hint,date_only
 from app.assistant_data import Fetch,parse_fetch,tool as fetch_tool
-from app.semantic_assistant import bounds,tools as semantic_tools
+from app.semantic_assistant import bounds
 from app.db import SessionLocal
 from app.models import Conversation,ChatAction,Message
 from test_assistant_finance import assistant,tool,result
@@ -14,8 +14,8 @@ from test_telegram_assistant import channel,Sender
 
 @pytest.fixture(autouse=True)
 def calendar(monkeypatch):
-    from app import semantic_assistant,reporting,finance_chat,request_interpreter,assistant_finance
-    for module in (semantic_assistant,reporting,finance_chat,request_interpreter,assistant_finance):monkeypatch.setattr(module,'today',lambda:date(2026,10,14))
+    from app import semantic_assistant,reporting,finance_chat,assistant_finance
+    for module in (semantic_assistant,reporting,finance_chat,assistant_finance):monkeypatch.setattr(module,'today',lambda:date(2026,10,14))
 
 @pytest.mark.parametrize('value,start,end',[
  ('สัปดาห์ที่แล้ว','2026-10-05','2026-10-11'),('last week','2026-10-05','2026-10-11'),
@@ -38,7 +38,7 @@ def test_transport_styles_resolve_exact_backend_dates(value,start,end):
 
 
 @pytest.mark.parametrize('value',[
- 'วันที่ 31/2','13/10/69','anything','วันอาทิตย์','last 0 days','last 367 days',
+ 'วันที่ 31/2','13/10/69','anything','วันอาทิตย์','last 0 days','last 2000 days',
  {'mode':'yesterday','start':'2026-10-13','end':'2026-10-13'},
  {'mode':'last_7_days','days':30}, {'mode':'range','start':'2026-10-14','end':'2026-10-01'},
  {'mode':'relative','value':'last_week','workspace_id':'foreign'},
@@ -62,7 +62,7 @@ def test_conflicting_or_missing_calendar_hint_never_guesses(text):assert hint(te
 
 
 def test_advertised_tools_have_plain_date_words_and_flat_range_objects():
-    for value in [fetch_tool(),semantic_tools()[0]]:
+    for value in [fetch_tool()]:
         params=value['function']['parameters'];period=params['properties']['period']
         assert period['anyOf'][0]['type']=='string' and '"mode":' not in json.dumps(period)
         assert period['anyOf'][1]['required']==['start','end'] and not period['anyOf'][1]['additionalProperties']

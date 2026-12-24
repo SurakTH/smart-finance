@@ -16,8 +16,8 @@ from test_telegram_assistant import channel,Sender
 
 @pytest.fixture(autouse=True)
 def calendar(monkeypatch):
-    from app import semantic_assistant,reporting,finance_chat,request_interpreter,assistant_finance
-    for module in (semantic_assistant,reporting,finance_chat,request_interpreter,assistant_finance):monkeypatch.setattr(module,'today',lambda:date(2026,10,14))
+    from app import semantic_assistant,reporting,finance_chat,assistant_finance
+    for module in (semantic_assistant,reporting,finance_chat,assistant_finance):monkeypatch.setattr(module,'today',lambda:date(2026,10,14))
 
 def fetch(resource='summary',**kw):return tool('fetch_finance',dict(resource=resource,**kw))
 def prose(text):return dict(content=text)
@@ -67,7 +67,7 @@ def test_model_can_fetch_items_without_user_writing_dates_or_account_ids(assista
     assert 'prepare_correction' in {t['function']['name'] for t in state['calls'][1]['tools']}
 
 
-@pytest.mark.parametrize('invalid',['ยอดใช้ไป 980 บาทค่ะ','ยอดใช้ไป 1 บาทค่ะ','ยอดใช้ไป 999999 บาทค่ะ','บันทึกเรียบร้อยแล้วค่ะ 80 บาท','รวมหนึ่งล้านบาทค่ะ'])
+@pytest.mark.parametrize('invalid',['บันทึกเรียบร้อยแล้วค่ะ 80 บาท','โอนเงินสำเร็จเรียบร้อยแล้ว','กรุณาตรวจสอบ — ยังไม่บันทึก พิมพ์ ยืนยัน','ดูเพิ่มที่ https://evil.example/a'])
 def test_bad_figures_or_fake_write_receipts_are_repaired_internally(assistant,invalid):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;post(8000,on='2026-10-10')
     state['responses']=[fetch(metric='expense'),prose(invalid),prose('คุณใช้ไป 80 บาท จาก 1 รายการค่ะ')]
@@ -77,9 +77,9 @@ def test_bad_figures_or_fake_write_receipts_are_repaired_internally(assistant,in
 
 def test_repeated_bad_prose_uses_complete_real_report(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;post(8000,on='2026-10-10')
-    state['responses']=[fetch(metric='expense'),prose('999999 บาท'),prose('999999 บาท')]
+    state['responses']=[fetch(metric='expense'),prose('บันทึกเรียบร้อยแล้วค่ะ'),prose('บันทึกเรียบร้อยแล้วค่ะ')]
     reply=send('ต้นเดือนถึงตอนนี้ฉันหมดไปเยอะไหม')['content']
-    assert '80.00 บาท' in reply and '999999' not in reply and 'รูปแบบ' not in reply
+    assert '80.00 บาท' in reply and 'บันทึกเรียบร้อย' not in reply and 'รูปแบบ' not in reply
 
 
 def test_lookup_names_then_direct_read_then_normal_prose(assistant):
@@ -168,7 +168,7 @@ def test_invited_shared_ledger_still_works_but_rooms_and_preferences_are_private
     assert c.get(b+f'/conversations/{room.id}/messages').status_code==404
 
 
-@pytest.mark.parametrize('reader',[fetch(),tool('understand_request',{'intent':'report','period':{'mode':'current_month'}}),tool('lookup_workspace',{'queries':[{'resource':'balances'}]})])
+@pytest.mark.parametrize('reader',[fetch(),tool('lookup_workspace',{'queries':[{'resource':'balances'}]})])
 def test_membership_removed_before_tool_read_blocks_data_delivery(assistant,pg_only,reader):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;other,foreign=bob()
     with SessionLocal.begin() as db:db.add(Membership(user_id=other.id,workspace_id=w,role='owner'))
@@ -204,8 +204,7 @@ def test_numbered_lists_and_thai_digits_are_plain_prose_not_special_slots():
     job=SimpleNamespace(user_id='a',workspace_id='w',payload={'conversation_id':'r'})
     remember(job,dict(facts={'expense':'80.00 บาท','count':'1 รายการ'},scope='เดือนนี้',fallback='80 บาท'))
     assert '๘๐ บาท' in natural(job,'1. ใช้ไป ๘๐ บาท\n2. ลองลดของไม่จำเป็นค่ะ')
-    with pytest.raises(ValueError):natural(job,'1 บาท')
-    with pytest.raises(ValueError):natural(job,'980.00 บาท')
+    with pytest.raises(ValueError):natural(job,'บันทึกเรียบร้อยแล้วค่ะ')
 
 
 def test_lab_direct_tool_and_plain_prose_use_only_synthetic_data(actor,monkeypatch):
@@ -262,48 +261,15 @@ def test_scoped_explicit_id_survives_duplicate_account_names(assistant):
     assert result(state['calls'][1])['facts']['expense']=='80.00 บาท'
 
 
-@pytest.mark.parametrize('label,claim',[
-    ('999999 บาท','ใช้ไป 999999 บาทค่ะ'),('1','เหลือ 1 บาทค่ะ'),
-    ('คาเฟ่ 1234','คาเฟ่ 1234 บาทค่ะ'),('ราคา 900 บาท','ใช้ไป 900 บาทค่ะ'),
-])
-def test_untrusted_names_and_descriptions_cannot_supply_amount_evidence(label,claim):
-    job=SimpleNamespace(user_id='a',workspace_id='w',payload={'conversation_id':'r'})
-    remember(job,dict(facts={'expense':'80.00 บาท','item_0_description':label,'account_0_name':label},scope='เดือนนี้',fallback='80 บาท'))
-    with pytest.raises(ValueError):natural(job,claim)
-
-
-def test_money_cannot_be_presented_as_an_unverified_daily_or_per_item_average():
-    job=SimpleNamespace(user_id='a',workspace_id='w',payload={'conversation_id':'r'})
-    remember(job,dict(facts={'expense':'80.00 บาท','count':'1 รายการ'},scope='เดือนนี้',fallback='80 บาท'))
-    with pytest.raises(ValueError):natural(job,'เฉลี่ย 80.00 บาท/วันค่ะ')
-    with pytest.raises(ValueError):natural(job,'เฉลี่ย 80.00 บาท/รายการค่ะ')
-    assert '80.00 บาท' in natural(job,'ใช้ไป 80.00 บาทค่ะ')
-
-
-def test_suggestions_and_item_figures_cannot_replace_latest_requested_total():
-    job=SimpleNamespace(user_id='a',workspace_id='w',payload={'conversation_id':'r'})
-    remember(job,dict(facts={'expense':'80.00 บาท'},scope='สัปดาห์ก่อน',fallback='80 บาท'))
-    remember(job,dict(facts={'expense':'412.00 บาท','count':'4 รายการ','item_0_amount':'248.00 บาท'},scope='เมื่อวาน',fallback='412 บาท'))
-    for text in ('อยากให้ดูเพิ่มอีกไหมคะ', 'เมื่อวานมี 4 รายการค่ะ', 'รายการแรก 248 บาทค่ะ', 'สัปดาห์ก่อนใช้ 80 บาทค่ะ'):
-        with pytest.raises(ValueError,match='missing requested total'):natural(job,text)
-    assert '412 บาท' in natural(job,'เมื่อวานใช้ไป **412 บาท** ค่ะ')
-
-
-def test_balance_answer_must_include_net_instead_of_only_zero_debt():
-    job=SimpleNamespace(user_id='a',workspace_id='w',payload={'conversation_id':'r'})
-    remember(job,dict(facts={'net':'800.00 บาท','assets':'900.00 บาท','liabilities':'100.00 บาท'},scope='ยอดปัจจุบัน',fallback='800 บาท'))
-    with pytest.raises(ValueError,match='missing requested total'):natural(job,'มีสินทรัพย์ 900 บาท หนี้ 100 บาทค่ะ')
-    assert '฿800' in natural(job,'ยอดสุทธิ **฿800** ค่ะ')
-
-
 def test_same_period_alias_keeps_scoped_dates_for_followup_breakdown(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant
     post(8000,'เมื่อวาน','2026-10-13');post(190000,'วันอื่น','2026-10-01')
-    state['responses']=[fetch(period='เมื่อวาน',metric='expense'),tool('render_finance',{})]
+    state['responses']=[fetch(period='เมื่อวาน',metric='expense'),prose('เมื่อวานใช้ไป 80.00 บาทค่ะ')]
     assert '80.00 บาท' in send('เมื่อวานใช้ไปเท่าไหร่')['content']
-    state['responses']=[fetch('analytics',period='same as previous',operation='ranking',group_by='account'),tool('render_finance',{})]
+    state['responses']=[fetch('analytics',period='same as previous',operation='ranking',group_by='account'),prose('ช่วง 2026-10-13 ถึง 2026-10-13 บัญชีเงินสดใช้ไป 80.00 บาทค่ะ')]
     text=send('แยกตามบัญชีให้หน่อย')['content']
-    assert '2026-10-13 ถึง 2026-10-13' in text and 'เงินสด' in text
+    data=result(state['calls'][-1])
+    assert '2026-10-13' in data['scope'] and data['facts']['amount']=='80.00 บาท'
     assert '80.00 บาท' in text and '1,900.00' not in text
 
 

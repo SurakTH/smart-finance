@@ -58,6 +58,13 @@ class ArchiveGoal(Strict):
     operation:Literal['archive_goal']
     goal_id:UUID
     archived:bool=Field(strict=True)
+class AllocateGoal(Strict):
+    operation:Literal['allocate_goal']
+    goal_id:UUID
+    kind:Literal['add','remove']
+    amount:Amount
+    note:str=Field(min_length=1,max_length=300)
+    occurred_on:date|None=None
 class CreateRecurring(Strict):
     operation:Literal['create_recurring']
     description:str=Field(min_length=1,max_length=300)
@@ -68,17 +75,25 @@ class CreateRecurring(Strict):
     frequency:Literal['daily','weekly','monthly']
     start_on:date
     end_on:date|None=None
+class EditRecurring(Strict):
+    operation:Literal['edit_recurring']
+    rule_id:UUID
+    description:str=Field(min_length=1,max_length=300)
+    kind:Literal['income','expense']
+    amount:Amount
+    account_id:str=Field(max_length=40)
+    category_id:str=Field(max_length=40)
 class PauseRecurring(Strict):
     operation:Literal['pause_recurring']
     rule_id:UUID
     paused:bool=Field(strict=True)
-Operation=Annotated[CreateAccount|RenameAccount|SetBudget|RemoveBudget|CopyBudgets|CreateGoal|EditGoal|ArchiveGoal|CreateRecurring|PauseRecurring,Field(discriminator='operation')]
+Operation=Annotated[CreateAccount|RenameAccount|SetBudget|RemoveBudget|CopyBudgets|CreateGoal|EditGoal|ArchiveGoal|AllocateGoal|CreateRecurring|EditRecurring|PauseRecurring,Field(discriminator='operation')]
 class Plan(Strict):
     rationale:str|None=Field(default=None,max_length=1000,description='Explain why you suggest these changes; distinguish suggestions from actual spending. Never claim execution.')
     operations:list[Operation]=Field(min_length=1,max_length=10)
 
 def tool():
-    return {'type':'function','function':{'name':'prepare_management_plan','description':'Prepare a reviewed plan of 1–10 account/category, monthly budget, savings-goal or recurring-schedule changes. Never applies changes. Use only after the user requests changes. Ask missing/ambiguous details first. Amounts are integer SATANG. New categories/accounts can use ref then @ref in later steps.','parameters':Plan.model_json_schema()}}
+    return {'type':'function','function':{'name':'prepare_management_plan','description':'Prepare a reviewed plan of 1–10 account/category, monthly budget, savings-goal (create/edit/archive/allocate_goal add or remove), or recurring-schedule (create/edit_recurring/pause) changes. Never applies changes. Amounts are integer SATANG. New categories/accounts can use ref then @ref in later steps.','parameters':Plan.model_json_schema()}}
 
 def context(db,wid):
     budgets=[dict(month=b.month,category_id=b.category_id,amount=b.amount) for b in db.scalars(select(Budget).where(Budget.workspace_id==wid).order_by(Budget.month.desc(),Budget.id).limit(60))]
@@ -150,6 +165,20 @@ def freeze(db,wid,plan):
                 else:
                     data=dict(archived=op.archived,version=goal.version);reviews.append(f'{"เก็บเป้าออม" if op.archived else "เปิดเป้าออมอีกครั้ง"} · {goal.name}\nประวัติและยอดจัดสรรเดิมยังอยู่')
                 steps.append(dict(operation=kind,goal_id=goal.id,data=data))
+        elif kind=='allocate_goal':
+            from .schemas import GoalAllocation
+            from .goals import amount as goal_saved
+            once(('goal',str(op.goal_id)));goal=get_scoped(db,Goal,wid,str(op.goal_id));checks['goals'][goal.id]=object_snapshot(goal)
+            if goal.archived:raise ValueError('เปิดเป้าออมที่เก็บไว้ก่อนจัดสรร')
+            occ=op.occurred_on or today()
+            if occ>today():raise ValueError('วันที่จัดสรรต้องไม่เกินวันนี้')
+            current_saved=goal_saved(db,wid,goal.id)
+            if op.kind=='remove' and op.amount>current_saved:raise ValueError('นำออกได้ไม่เกินยอดที่จัดสรรไว้')
+            data=GoalAllocation(kind=op.kind,amount=op.amount,note=op.note,occurred_on=occ,idempotency_key=uuid4()).model_dump(mode='json')
+            steps.append(dict(operation=kind,goal_id=goal.id,data=data))
+            action_label='เติมเงินเข้าเป้าออม' if op.kind=='add' else 'นำเงินออกจากเป้าออม'
+            new_saved=current_saved+(op.amount if op.kind=='add' else -op.amount)
+            reviews.append(f'{action_label} · {goal.name}\nจำนวน: {money(op.amount)} ({op.note}) · วันที่ {occ}\nออมแล้ว: {money(current_saved)} → {money(new_saved)} / เป้า {money(goal.target)}')
         elif kind=='create_recurring':
             from .schemas import RecurringCreate
             a=account(op.account_id);cat=account(op.category_id)
@@ -157,6 +186,14 @@ def freeze(db,wid,plan):
             if op.start_on<today() or op.start_on.year>9998 or (op.end_on and (op.end_on<op.start_on or op.end_on.year>9998)):raise ValueError('วันที่รายการประจำไม่ถูกต้อง วันเริ่มต้องไม่ก่อนวันนี้')
             data=RecurringCreate(**{k:v for k,v in data.items() if k not in ('operation','account_id','category_id')},account_id=a['id'],category_id=cat['id'],idempotency_key=uuid4()).model_dump(mode='json')
             steps.append(dict(operation=kind,data=data));reviews.append(f'สร้างรายการประจำ · {op.description}\n{"รายรับ" if op.kind=="income" else "รายจ่าย"} {money(op.amount)} · {a["name"]} · {cat["name"]}\nทุก{ {"daily":"วัน","weekly":"สัปดาห์","monthly":"เดือน"}[op.frequency]} · เริ่ม {op.start_on} · สิ้นสุด {op.end_on or "ไม่กำหนด"}\nแต่ละรอบสร้างข้อเสนอใน Inbox ต้องยืนยันก่อนลงเงิน')
+        elif kind=='edit_recurring':
+            from .schemas import RecurringEdit
+            once(('rule',str(op.rule_id)));rule=get_scoped(db,RecurringRule,wid,str(op.rule_id));checks['rules'][rule.id]=object_snapshot(rule)
+            a=account(op.account_id);cat=account(op.category_id)
+            if a['kind'] not in ('asset','liability') or (op.kind=='income' and a['kind']!='asset') or cat['kind']!=op.kind:raise ValueError('บัญชีหรือหมวดไม่ตรงประเภทรายการประจำ')
+            data=RecurringEdit(description=op.description,kind=op.kind,amount=op.amount,account_id=a['id'],category_id=cat['id'],version=rule.version).model_dump(mode='json')
+            steps.append(dict(operation=kind,rule_id=rule.id,data=data))
+            reviews.append(f'แก้รายการประจำ · {rule.description} → {op.description}\n{"รายรับ" if op.kind=="income" else "รายจ่าย"} {money(rule.amount)} → {money(op.amount)} · {a["name"]} · {cat["name"]}')
         elif kind=='pause_recurring':
             once(('rule',str(op.rule_id)));rule=get_scoped(db,RecurringRule,wid,str(op.rule_id));checks['rules'][rule.id]=object_snapshot(rule)
             steps.append(dict(operation=kind,rule_id=rule.id,data=dict(paused=op.paused,version=rule.version)));reviews.append(f'{"พักรายการประจำ" if op.paused else "เปิดรายการประจำ"} · {rule.description}\nข้อเสนอที่สร้างไปแล้วไม่ถูกลบ เปิดใหม่อาจมีรอบค้างรอตรวจ')
@@ -212,7 +249,7 @@ def apply(db,c,user_id,action):
     if stale:
         action.status='conflict';return 'ข้อมูลเปลี่ยนจากตอนที่ทวนแล้วค่ะ ยังไม่ทำแผนนี้ กรุณาสั่งใหม่เพื่อตรวจข้อมูลล่าสุด'
     from . import goals,recurring,budgets
-    from .schemas import GoalCreate,GoalEdit,GoalArchive,RecurringCreate,RecurringPause
+    from .schemas import GoalCreate,GoalEdit,GoalArchive,GoalAllocation,RecurringCreate,RecurringEdit,RecurringPause
     for step in p['steps']:
         op=step['operation']
         if op=='create_account':db.add(Account(workspace_id=c.workspace_id,**{k:step[k] for k in ('id','name','kind')}));db.flush()
@@ -222,7 +259,9 @@ def apply(db,c,user_id,action):
         elif op=='create_goal':goals.create(db,c.workspace_id,user_id,GoalCreate(**step['data']))
         elif op=='edit_goal':goals.edit(db,c.workspace_id,step['goal_id'],GoalEdit(**step['data']))
         elif op=='archive_goal':goals.archive(db,c.workspace_id,step['goal_id'],GoalArchive(**step['data']))
+        elif op=='allocate_goal':goals.allocate(db,c.workspace_id,user_id,step['goal_id'],GoalAllocation(**step['data']))
         elif op=='create_recurring':recurring.create(db,c.workspace_id,user_id,RecurringCreate(**step['data']))
+        elif op=='edit_recurring':recurring.edit(db,c.workspace_id,step['rule_id'],RecurringEdit(**step['data']))
         elif op=='pause_recurring':recurring.pause(db,c.workspace_id,step['rule_id'],RecurringPause(**step['data']))
         else:raise ValueError('Unsupported frozen operation')
     db.add(AssistantChange(workspace_id=c.workspace_id,user_id=user_id,action_id=action.id,summary=p['after'],payload=p))

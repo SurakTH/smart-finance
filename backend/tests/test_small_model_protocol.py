@@ -107,10 +107,12 @@ def test_reference_context_is_bounded_untrusted_and_has_no_balances(assistant):
     with SessionLocal.begin() as db:
         foreign=Workspace(name='Other tenant');db.add(foreign);db.flush()
         db.add(Account(workspace_id=foreign.id,name='NEVER-LEAK',kind='asset'))
-        db.add_all(Account(workspace_id=w,name='Asset '+str(i),kind='asset') for i in range(30));db.flush()
+        db.add_all(Account(workspace_id=w,name='Asset '+str(i),kind='asset') for i in range(110));db.flush()
         value=json.loads(reference_context(db,w))
-        assert value['untrusted'] and value['has_more'] and len(value['items'])==20
-        assert all(set(r)=={'name','kind'} for r in value['items'])
+        all_items=[r for k in ('assets','liabilities','income_categories','expense_categories') for r in value[k]]
+        assert value['untrusted'] and value['has_more'] and len(all_items)==100
+        assert all(set(r)=={'id','name'} for r in all_items)
+        assert 'balance' not in json.dumps(value)
         assert 'NEVER-LEAK' not in json.dumps(value)
 
 

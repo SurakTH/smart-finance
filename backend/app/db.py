@@ -11,6 +11,9 @@ if DATABASE_URL.startswith('sqlite'):
     @event.listens_for(engine, 'connect')
     def sqlite_fk(conn, _):
         conn.execute('PRAGMA foreign_keys=ON')
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA synchronous=NORMAL')
+        conn.execute('PRAGMA busy_timeout=5000')
 SessionLocal = sessionmaker(engine, expire_on_commit=False)
 
 # HTTP dependencies use scope='function': commit/rollback before response start.

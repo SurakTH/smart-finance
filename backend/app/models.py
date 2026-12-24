@@ -239,6 +239,7 @@ class Provider(Base):
     temperature: Mapped[int] = mapped_column(Integer, default=10, server_default='10')
     reasoning_effort: Mapped[str] = mapped_column(String(12), default='default', server_default='default')
     supports_images: Mapped[bool] = mapped_column(default=False, server_default='false')
+    harness_profile: Mapped[str] = mapped_column(String(16), default='auto', server_default='auto')
 
 
 class Job(Base):

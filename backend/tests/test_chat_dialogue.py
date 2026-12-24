@@ -51,7 +51,7 @@ def test_model_draft_is_scoped_reviewed_and_only_user_can_confirm(actor,monkeypa
     assert 'ไม่มีการบันทึกซ้ำ' in say(c,b,cid,'ยืนยัน');assert count(w)==1
 
 
-@pytest.mark.parametrize('invalid',[{'account_id':str(uuid4())},{'amount':200.5},{'amount':-1},{'amount':True},{'confirmed':True},{'kind':'opening'},{'category_id':str(uuid4())}])
+@pytest.mark.parametrize('invalid',[{'account_id':str(uuid4())},{'amount':200.5},{'amount':-1},{'amount':True},{'confirmed':True},{'kind':'equity'},{'category_id':str(uuid4())}])
 def test_untrusted_model_fields_never_post_or_create_usable_review(actor,monkeypatch,invalid):
     c,w,u,b,cid=setup(actor)
     mock_provider(monkeypatch,w,lambda:{**suggestion(w),**invalid})

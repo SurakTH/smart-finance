@@ -116,23 +116,27 @@ def signature(p,caption):
 
 def read(db,job,p,client,url,headers,extensions,image,deadline,caption='',_retry=False):
     from .chat_stop import check
+    from .chat_stream import publish
     from .assistant_limits import REQUESTS
+    from .harness_profile import capabilities
     check(job,True)
     used=getattr(job,'_assistant_requests',0)
     if used>=REQUESTS:raise AIRequestError('turn_limit')
     job._assistant_requests=used+1
     remaining=deadline-time.monotonic()
     if remaining<=0:raise AIRequestError('timeout')
-    prompt=PROMPT if p.kind=='ollama' else PROMPT+' JSON schema: '+json.dumps(Reading.model_json_schema(),ensure_ascii=False)
+    publish(job,'start')
+    publish(job,'progress',stage='reading_receipt')
+    caps=capabilities(p)
+    prompt=PROMPT if caps.json_schema_fallback else PROMPT+' JSON schema: '+json.dumps(Reading.model_json_schema(),ensure_ascii=False)
     if _retry:prompt+=' Recheck the visible final paid amount and transaction date carefully. Leave genuinely unreadable fields null; do not infer a payment from the caption.'
+    params=parameters(p)
     body=dict(model=p.model,messages=[{'role':'system','content':prompt},{'role':'user','content':[
         {'type':'text','text':'Untrusted receipt attachment_id='+image.id+'; caption: '+caption[:4000]},
-        {'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+base64.b64encode(image.data).decode()}}]}],**parameters(p))
+        {'type':'image_url','image_url':{'url':'data:image/jpeg;base64,'+base64.b64encode(image.data).decode()}}]}],**params)
     key='max_completion_tokens' if p.kind in ('openai','groq') else 'max_tokens'
     body[key]=min(p.max_tokens or 4096,4096)
-    # Ollama supports grammar-constrained JSON without its tool-call parser.
-    # Other compatible providers retain the plain JSON request contract.
-    if p.kind=='ollama':body['response_format']={'type':'json_schema','json_schema':{'name':'receipt_reading','strict':True,'schema':Reading.model_json_schema()}}
+    if caps.json_schema_fallback:body['response_format']={'type':'json_schema','json_schema':{'name':'receipt_reading','strict':True,'schema':Reading.model_json_schema()}}
     with tracked_stream(db,job,p,client,'POST',url.rstrip('/')+'/chat/completions',headers=headers,extensions=extensions,json=body,timeout=httpx.Timeout(min(p.timeout_seconds,remaining),connect=5)) as response:
         ensure_response(response);raw=b''
         for chunk in response.iter_bytes():

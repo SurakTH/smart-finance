@@ -12,13 +12,10 @@ from test_chat_actions import count,say
 
 def test_main_model_turn_never_uses_legacy_keyword_intent_or_read_shortcut(assistant,monkeypatch):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant
-    def forbidden(*a,**kw):raise AssertionError('Legacy intent intercepted a model conversation')
-    monkeypatch.setattr('app.assistant_evidence.scope',forbidden)
-    monkeypatch.setattr('app.assistant_questions.for_turn',forbidden)
     state['responses']=[{'content':'ได้ค่ะ เราคุยกันต่อเรื่องเดิมได้'}]
     assert 'เราคุยกันต่อ' in send('รายจ่ายเนอะ')['content']
     advertised={t['function']['name'] for t in state['calls'][0]['tools']}
-    assert advertised=={'fetch_finance','lookup_workspace','prepare_transaction','load_toolkit'}
+    assert advertised=={'prepare_transaction','fetch_finance','lookup_workspace','calculate','load_toolkit'}
     assert len(state['calls'])==1
 
 

@@ -44,7 +44,7 @@ def summary(db,wid,tx):
     names={}
     for field in ('account_id','other_account_id','category_id'):
         if tx.get(field): names[field]=get_scoped(db,Account,wid,tx[field]).name
-    label={'income':'รายรับ','expense':'รายจ่าย','transfer':'โอนเงิน','card_payment':'จ่ายบัตร'}[tx['kind']]
+    label={'opening':'ยอดยกมา','income':'รายรับ','expense':'รายจ่าย','transfer':'โอนเงิน','card_payment':'จ่ายบัตร'}[tx['kind']]
     text=f"{label} · {tx['description']}\nจำนวน: ฿{Decimal(tx['amount'])/100:,.2f}\nวันที่: {tx['occurred_on']}\nบัญชี: {names['account_id']}"
     if names.get('other_account_id'): text+='\nปลายทาง: '+names['other_account_id']
     if names.get('category_id'): text+='\nหมวด: '+names['category_id']
@@ -169,6 +169,9 @@ def handle(db,c,user_id,text,review_message_id=None,allow_model_dialogue=False):
         if p.get('type')=='management':
             from .assistant_management import apply
             return apply(db,c,user_id,action)
+        if p.get('type')=='inbox_action':
+            from .assistant_inbox_statement import apply_inbox_action
+            return apply_inbox_action(db,c,user_id,action)
         if p.get('type')=='transactions':
             from .chat_batch import apply
             return apply(db,c,user_id,action)
@@ -183,7 +186,7 @@ def handle(db,c,user_id,text,review_message_id=None,allow_model_dialogue=False):
         # journals inserted in a savepoint. Any posting failure rolls back the
         # whole HTTP request (including messages/status), never a partial ledger.
         try:
-            if summary(db,c.workspace_id,p['transaction'])!=p['after']: raise HTTPException(409,'ชื่อบัญชีหรือหมวดเปลี่ยนไป กรุณาทวนใหม่')
+            if p.get('mode')!='reverse' and summary(db,c.workspace_id,p['transaction'])!=p['after']: raise HTTPException(409,'ชื่อบัญชีหรือหมวดเปลี่ยนไป กรุณาทวนใหม่')
             if p['target']:
                 current=detail(db,c.workspace_id,p['target'])
                 if current['status']!='active': raise HTTPException(409,'รายการถูกแก้ไขหรือยกเลิกไปแล้ว กรุณาเปิดรายการล่าสุด')
@@ -192,8 +195,14 @@ def handle(db,c,user_id,text,review_message_id=None,allow_model_dialogue=False):
         except HTTPException as exc:
             action.status='conflict'
             return 'ยังไม่บันทึก: '+str(exc.detail)+' กรุณาส่งคำขอใหม่'
+        if p['target'] and p.get('mode')=='reverse':
+            from .schemas import RevisionInput
+            revise(db,c.workspace_id,user_id,p['target'],RevisionInput(reason=p['reason'],idempotency_key=p['revision_key']))
+            action.status='confirmed'
+            db.flush()
+            return 'กลับรายการ / ยกเลิกรายการเรียบร้อยแล้ว (เก็บประวัติ audit เดิมไว้ครบ)\n'+p['before']
         if p['target']:
-            result=revise(db,c.workspace_id,user_id,p['target'],CorrectionInput(reason=p['reason'],idempotency_key=p['revision_key'],transaction=p['transaction']))
+            result=revise(db,c.workspace_id,user_id,p['target'],CorrectionInput(reason=p['reason'],idempotency_key=p['revision_key'],transaction=p['transaction']),allow_kind_change=bool(p.get('allow_kind_change')))
             entry_id=result['replacement']['id']
         else: entry_id=post(db,c.workspace_id,user_id,TransactionInput(**p['transaction'])).id
         if image_id:
@@ -202,7 +211,13 @@ def handle(db,c,user_id,text,review_message_id=None,allow_model_dialogue=False):
         c.capture_context={**(c.capture_context or {}),'last_entry_id':entry_id}
         db.flush()
         return ('แก้ไขและเก็บประวัติเดิมเรียบร้อยแล้ว' if p['target'] else 'บันทึกรายการเรียบร้อยแล้ว')+'\n'+p['after']
-    if text.startswith(('ยืนยัน','ยกเลิก')):
+    # Intercept malformed confirm/cancel commands (e.g. "ยืนยัน 5BF8DB72 แล้ว") while
+    # allowing natural finance sentences ("ยกเลิกสมาชิก Netflix 299 บาท", "ยกเลิกรายการกาแฟเมื่อวาน") to reach the LLM.
+    if re.match(r'^(?:ยืนยัน|ยกเลิก)\s+[0-9a-fA-F]{8}\b',text) or (
+        text.startswith(('ยืนยัน','ยกเลิก'))
+        and not re.search(r'สมาชิก|รายการ|งบ|ยอด|บัตร|บัญชี|เป้า|ประจำ|บาท|\d',text)
+        and db.scalar(select(ChatAction.id).where(*scope,ChatAction.status=='pending',ChatAction.expires>now()).limit(1))
+    ):
         return 'พิมพ์แค่ ยืนยัน หรือ ยกเลิก สำหรับรายการที่ฉันเพิ่งทวนได้เลยค่ะ'
     from .chat_dialogue import answer_clarification
     selection=answer_clarification(db,c,user_id,text)
@@ -235,7 +250,7 @@ def handle(db,c,user_id,text,review_message_id=None,allow_model_dialogue=False):
             from .chat_dialogue import available
             if allow_model_dialogue and available(db,c):return None
             return 'ยังไม่มีรายการที่รอยืนยันค่ะ บอกฉันก่อนว่าอยากจดหรือแก้รายการไหน'
-        if action.payload.get('type')=='management':return None
+        if action.payload.get('type') in ('management','inbox_action','reversal'):return None
         if action.payload.get('type')=='transactions':return 'ต้องการแก้รายการที่เท่าไหร่คะ? เช่น แก้ยอดรายการที่ 2 เป็น 80 บาท'
         try:
             payload={**action.payload,'transaction':{**action.payload['transaction'],'amount':amount(change[1]),'idempotency_key':str(uuid4())},'revision_key':str(uuid4())}
@@ -293,10 +308,14 @@ def review_text(action):
     payload=action.payload
     if payload.get('type')=='management':
         review='แผนจัดการ '+str(len(payload['steps']))+' ขั้นตอน (ยืนยันแล้วทำทั้งชุด):\n\n'+payload['after']
+    elif payload.get('type')=='inbox_action':
+        review='จัดการ AI Inbox '+str(len(payload['steps']))+' รายการ (ยืนยันแล้วทำทั้งชุด):\n\n'+payload['after']
     elif payload.get('type')=='transactions':
         review='จะบันทึก '+str(len(payload['items']))+' รายการ (ยืนยันครั้งเดียว บันทึกทั้งชุด):\n\n'+'\n\n'.join(str(i)+'. '+item['after'] for i,item in enumerate(payload['items'],1))
         review+='\nแก้ยอดได้ เช่น แก้ยอดรายการที่ 2 เป็น 80 บาท หรือ ลบรายการที่ 2'
         if payload.get('attachment_id'):review+='\nหลักฐาน: รูปที่แนบในข้อความทวนนี้'
+    elif payload.get('mode')=='reverse':
+        review='รายการที่จะกลับ/ยกเลิก:\n'+payload['before']+'\n\nผลหลังยืนยัน:\n'+payload['after']+'\nเหตุผล: '+payload['reason']
     else:
         review=('ก่อนแก้ไข:\n'+payload['before']+'\n\nหลังแก้ไข:\n' if payload['target'] else 'จะบันทึกรายการ:\n')+payload['after']
         if payload.get('attachment_id'):review+='\nหลักฐาน: รูปที่แนบในข้อความทวนนี้'

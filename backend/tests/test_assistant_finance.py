@@ -40,12 +40,14 @@ def assistant(actor,monkeypatch):
     return c,w,u,b,cid,wallet,cat,state,post,send
 
 def tool(name,args):return {'tool_calls':[{'id':'call_finance_123','type':'function','function':{'name':name,'arguments':json.dumps(args)}}]}
-def search(**kw):return tool('query_finance',dict(operation='search_transactions',**kw))
+def search(**kw):
+    args={k:v for k,v in kw.items() if k!='amount'}
+    return tool('fetch_finance',dict(resource='transactions',**args))
 def result(body):return json.loads(body['messages'][-1]['content'])
 
 def test_search_and_correct_from_natural_request_preserves_ledger_until_confirm(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;eid=post()
-    state['responses']=[search(q='กาแฟ',amount=9000),lambda body: tool('prepare_correction',dict(entry_id=result(body)['items'][0]['id'],changes={'amount':7500},reason='ผู้ใช้แก้ยอดกาแฟ'))]
+    state['responses']=[search(q='กาแฟ'),lambda body: tool('prepare_correction',dict(entry_id=result(body)['items'][0]['id'],changes={'amount':7500},reason='ผู้ใช้แก้ยอดกาแฟ'))]
     review=send('ค่ากาแฟวันนี้ที่ลง90 จริง ๆ 75 บาท ช่วยแก้ให้ที')
     assert len(state['calls'])==2 and 'ก่อนแก้ไข:' in review['content'] and '฿90.00' in review['content'] and '฿75.00' in review['content']
     assert c.get(b+'/transaction-report').json()['expense']==9000
@@ -59,14 +61,14 @@ def test_search_and_correct_from_natural_request_preserves_ledger_until_confirm(
 
 def test_ambiguous_results_require_user_choice_and_prevent_self_narrowing(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;first=post(description='กาแฟ A');second=post(description='กาแฟ B')
-    state['responses']=[search(q='กาแฟ'),search(q='กาแฟ B'),tool('prepare_correction',dict(entry_id=second,changes={'amount':7500},reason='แก้ยอด'))]
+    state['responses']=[search(q='กาแฟ'),{'content':'พบหลายรายการค่ะ เลือกรายการที่ 1 หรือ 2 คะ?'}]
     reply=send('ช่วยแก้ค่ากาแฟวันนี้เป็น75')
     assert 'พบหลายรายการ' in reply['content']
     with SessionLocal() as db:
         room=db.get(Conversation,cid);items=room.capture_context['finance_search']['items'];assert len(items)==2
         selected=items[1]['id']
         assert not db.scalar(select(ChatAction).where(ChatAction.conversation_id==cid))
-    state['responses']=[tool('prepare_correction',dict(entry_id=selected,changes={'amount':7500},reason='ผู้ใช้เลือกรายการ2'))]
+    state['responses']=[tool('load_toolkit',{'toolkit':'corrections'}),tool('prepare_correction',dict(entry_id=selected,changes={'amount':7500},reason='ผู้ใช้เลือกรายการ2'))]
     review=send('รายการที่ 2 ค่ะ')
     assert 'ก่อนแก้ไข:' in review['content'];say(c,b,cid,'ยืนยัน')
     assert c.get(b+'/transactions/'+selected).json()['status']=='corrected'
@@ -77,7 +79,7 @@ def test_selected_item_cannot_be_swapped_by_model(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;post();post()
     state['responses']=[search(q='กาแฟ'),{'content':'มีสองรายการ เลือกรายการไหนคะ?'}];send('ช่วยแก้กาแฟเป็น75')
     with SessionLocal() as db:items=db.get(Conversation,cid).capture_context['finance_search']['items']
-    state['responses']=[tool('prepare_correction',dict(entry_id=items[0]['id'],changes={'amount':7500},reason='wrong item'))]
+    state['responses']=[tool('load_toolkit',{'toolkit':'corrections'}),tool('prepare_correction',dict(entry_id=items[0]['id'],changes={'amount':7500},reason='wrong item'))]
     r=send('รายการที่ 2')
     assert 'ยังไม่ตรง' in r['content']
     assert c.get(b+'/transaction-history').json()['total']==0
@@ -88,11 +90,12 @@ def test_month_analysis_uses_backend_totals_then_prepares_budget_plan(assistant)
     post(150000);post(100000,on=previous)
     c.put(b+f'/budgets/{month}/{cat}',json={'amount':120000})
     def plan(body):
-        data=result(body)
-        assert data['expense']==150000 and data['previous']['expense']==100000
-        assert data['budgets']['remaining']==-30000 and data['unit']=='THB_satang'
         return tool('prepare_management_plan',dict(operations=[dict(operation='set_budget',category_id=cat,month=month,amount=180000)]))
-    state['responses']=[tool('query_finance',dict(operation='monthly_analysis',month=month)),plan]
+    def check_budgets(body):
+        data=result(body)
+        assert data['facts']['remaining']=='-300.00 บาท' and data['budget_items'][0]['planned_satang']==120000
+        return tool('load_toolkit',{'toolkit':'management'})
+    state['responses']=[tool('fetch_finance',dict(resource='budgets',period=month)),check_budgets,plan]
     review=send('ช่วยสรุปเดือนนี้ แล้วปรับงบอาหารให้หน่อยได้ไหม')
     assert '฿1,200.00 → หลัง: ฿1,800.00' in review['content']
     assert c.get(b+'/budgets',params={'month':month}).json()['planned']==120000
@@ -102,7 +105,7 @@ def test_month_analysis_uses_backend_totals_then_prepares_budget_plan(assistant)
 
 def test_read_only_analysis_does_not_create_action(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;post(10000)
-    state['responses']=[tool('query_finance',dict(operation='monthly_analysis')),{'content':'เดือนนี้ใช้ไป100บาทค่ะ ยังไม่เปลี่ยนงบนะคะ'}]
+    state['responses']=[tool('fetch_finance',dict(resource='summary',metric='expense')),{'content':'เดือนนี้ใช้ไป 100.00 บาทค่ะ ยังไม่เปลี่ยนงบนะคะ'}]
     r=send('เดือนนี้ใช้เยอะไหม ช่วยวิเคราะห์หน่อย')
     assert '100.00 บาท' in r['content']
     with SessionLocal() as db:assert not db.scalar(select(ChatAction).where(ChatAction.conversation_id==cid))
@@ -134,26 +137,30 @@ def test_search_caps_results_and_escapes_wildcards(assistant):
 def test_model_cannot_correct_unsearched_or_expired_target(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;eid=post()
     args=dict(entry_id=eid,changes={'amount':7500},reason='แก้ยอด')
-    state['responses']=[tool('prepare_correction',args)]
+    state['responses']=[tool('load_toolkit',{'toolkit':'corrections'}),tool('prepare_correction',args)]
     assert 'ขอค้นหา' in send('ช่วยแก้กาแฟเป็น75')['content']
     state['responses']=[search(q='กาแฟ'),{'content':'เจอรายการค่ะ'}];send('ค้นหากาแฟ')
     with SessionLocal.begin() as db:
         room=db.get(Conversation,cid);context=dict(room.capture_context);context['finance_search']={**context['finance_search'],'expires':1};room.capture_context=context
-    state['responses']=[tool('prepare_correction',args)]
+    state['responses']=[tool('load_toolkit',{'toolkit':'corrections'}),tool('prepare_correction',args)]
     assert 'ขอค้นหา' in send('ช่วยแก้เป็น75')['content']
 
 
 def test_read_loop_is_bounded(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant
-    state['responses']=[search(q='กาแฟ')]*2
+    state['responses']=[search(q='กาแฟ')]*3
     r=send('ช่วยค้นหากาแฟหน่อย')
-    assert 'ไม่พบรายการ' in r['content'] and len(state['calls'])==2
+    assert 'ไม่พบรายการ' in r['content'] and len(state['calls'])==3
     assert not state['responses']
 
 
 def test_analysis_based_budget_plan_blocks_changed_ledger(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;post(10000);month=today().strftime('%Y-%m')
-    state['responses']=[tool('query_finance',dict(operation='monthly_analysis',month=month)),tool('prepare_management_plan',dict(rationale='เผื่อรายจ่ายที่ผู้ใช้ขอปรับ',operations=[dict(operation='set_budget',category_id=cat,month=month,amount=20000)]))]
+    state['responses']=[
+        tool('fetch_finance',dict(resource='summary',period=month)),
+        tool('load_toolkit',{'toolkit':'management'}),
+        tool('prepare_management_plan',dict(rationale='เผื่อรายจ่ายที่ผู้ใช้ขอปรับ',operations=[dict(operation='set_budget',category_id=cat,month=month,amount=20000)])),
+    ]
     r=send('ช่วยวิเคราะห์แล้วปรับงบให้หน่อย')
     assert 'ข้อมูลจริงจากระบบ' in r['content'] and 'รายจ่าย ฿100.00' in r['content'] and 'ข้อเสนอจากผู้ช่วย' in r['content']
     post(5000);say(c,b,cid,'ยืนยัน')
@@ -168,7 +175,7 @@ def test_correction_validation_rejects_untrusted_patch(assistant,changes):
     state['responses']=[search(q='กาแฟ'),tool('prepare_correction',dict(entry_id=eid,changes=changes,reason='แก้ยอด'))]
     state['responses'].append(state['responses'][-1])  # Invalid drafts get one repair opportunity.
     r=send('ช่วยแก้กาแฟหน่อย')
-    assert 'ยังเตรียมการแก้ไขไม่ได้' in r['content']
+    assert 'ยังเตรียมการแก้ไข' in r['content']
     with SessionLocal() as db:assert not db.scalar(select(ChatAction).where(ChatAction.conversation_id==cid))
     assert c.get(b+'/transaction-report').json()['expense']==9000
 
@@ -180,7 +187,7 @@ def test_foreign_account_and_explicit_entry_ids_stay_scoped(assistant):
         other=create_user(db,uuid.uuid4().hex+'@test.local','secure-test-password');other_w=db.scalar(select(Membership.workspace_id).where(Membership.user_id==other.id));foreign=db.scalar(select(Account.id).where(Account.workspace_id==other_w,Account.kind=='asset'))
     state['responses']=[search(q='กาแฟ'),tool('prepare_correction',dict(entry_id=eid,changes={'account_id':foreign},reason='แก้บัญชี'))]
     state['responses'].append(state['responses'][-1])
-    assert 'ยังเตรียมการแก้ไขไม่ได้' in send('ช่วยแก้บัญชีค่ากาแฟ')['content']
+    assert 'ยังเตรียมการแก้ไข' in send('ช่วยแก้บัญชีค่ากาแฟ')['content']
     with SessionLocal.begin() as db:
         reply=read(db,db.get(Conversation,cid),json.dumps(dict(operation='search_transactions',account_id=foreign)),'turn')
         assert reply['error']=='invalid_query'

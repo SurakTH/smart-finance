@@ -16,7 +16,8 @@ def chunk(text):return {'choices':[{'delta':{'content':text},'finish_reason':Non
 def test_parser_bounds_finish_and_untrusted_text(monkeypatch):
     events=[];monkeypatch.setattr(chat_stream,'publish',lambda j,k,**kw:events.append((k,kw)))
     assert chat_stream.read_completion(response([chunk('สวัสดี '),chunk('<script>bad</script>'),'[DONE]']),fake_job())=='สวัสดี <script>bad</script>'
-    assert [e[1]['text'] for e in events]==['สวัสดี ','สวัสดี <script>bad</script>']
+    assert [e[1]['text'] for e in events]==['สวัสดี ','<script>bad</script>']
+    assert all(e[1].get('snapshot') is False for e in events)
     for parts in ([chunk('unfinished')],[chunk('x'*16001),'[DONE]'],['not-json'],[{'error':{'message':'secret'}}],[[]],[{'choices':[{'delta':{'content':42}}]}]):
         with pytest.raises(ValueError):chat_stream.read_completion(response(parts),fake_job())
     assert chat_stream.read_completion(response([chunk('ok'),{'choices':[{'delta':{},'finish_reason':'stop'}]}]),fake_job())=='ok'
@@ -73,6 +74,7 @@ def test_generator_rechecks_and_closes_resources(actor,monkeypatch):
     class Request:
         async def is_disconnected(self):return False
     monkeypatch.setattr(chat_stream,'AsyncRedis',Redis)
+    monkeypatch.setattr(chat_stream,'AUTH_CACHE_TTL_SECONDS',0)
     async def check():
         stream=chat_stream.events(Request(),token,wid,room)
         assert 'ready' in await anext(stream)
@@ -108,7 +110,7 @@ def test_real_pubsub_previews_before_commit_and_done_after_commit(actor,pg_only,
     sub=chat_stream.redis.pubsub();sub.subscribe(chat_stream.channel(wid,room));sub.get_message(timeout=2)
     def work():
         while run_once():pass
-    kinds=[]
+    kinds=[];chunks=[]
     try:
         with ThreadPoolExecutor(1) as pool:
             future=pool.submit(work)
@@ -118,10 +120,13 @@ def test_real_pubsub_previews_before_commit_and_done_after_commit(actor,pg_only,
                     if not event:continue
                     data=json.loads(event['data']);kinds.append(data['kind'])
                     if data['kind']=='progress':assert data['stage']=='thinking' and set(data)=={'kind','job_id','stage'}
-                    if data['kind']=='progress' and not release.is_set():
-                        with SessionLocal() as db:
-                            assert not db.scalar(select(Message.id).where(Message.conversation_id==room,Message.role=='assistant'))
-                        release.set()
+                    if data['kind']=='delta':
+                        chunks.append(data['text'])
+                        assert data.get('snapshot') is False
+                        if not release.is_set():
+                            with SessionLocal() as db:
+                                assert not db.scalar(select(Message.id).where(Message.conversation_id==room,Message.role=='assistant'))
+                            release.set()
                     if data['kind']=='done':
                         with SessionLocal() as db:
                             assert db.get(Job,jid).status=='done'
@@ -129,5 +134,6 @@ def test_real_pubsub_previews_before_commit_and_done_after_commit(actor,pg_only,
                         break
             finally:release.set()
             future.result(timeout=10)
-        assert kinds==['start','progress','done']
+        assert kinds[0]=='start' and 'progress' in kinds and 'delta' in kinds and kinds[-1]=='done'
+        assert ''.join(chunks)=='คำตอบส่วนแรก และส่วนท้าย'
     finally:sub.close()

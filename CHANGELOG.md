@@ -1,5 +1,20 @@
 # Smart Finance releases
 
+## v0.2.0 — AI Agent Harness Overhaul
+
+### Included
+
+- **Hybrid Harness Profiles (`auto | standard | compact`):** Automatic profile selection per provider (`standard` for cloud/large models, `compact` for Ollama/small local models) with per-provider override in AI Settings.
+- **KV-Cache-Safe Runtime, Parallel Tools & Live Streaming:** Immutable prompt/tool prefix and parallel read tool calls in `standard` mode, non-duplicated JSON-schema fallback in `compact` mode, live incremental token streaming (`delta` + `reset_draft`), and Tiered Trust grounding with verified SQL Evidence Cards.
+- **7 Accounting Capability Upgrades:** Full per-category budgets and workspace snapshot context; ledger reversal (`mode="reverse"`) and cross-kind edits; historical `as_of` balances, cashflow/savings-rate analytics, 5-year ranges, rich Thai calendar parsing, and deterministic `calculate` tool; goal allocations (`allocate_goal`) and recurring rule edits (`edit_recurring`); AI Inbox confirmation/rejection in chat; read-only CSV Statement reconciliation; and opening balance creation (`kind="opening"`).
+- **Adaptive Vision & Concurrency:** Single-call direct vision on `standard` models, 2-stage decoupled receipt OCR with retry caching on `compact` models, Redis `BLPOP` worker wakeup, room/job-level advisory locks with final atomic workspace commit fencing, Redis-backed stop signaling, and 5s SSE auth caching with graceful reconnects.
+- **Interactive Confirmation UX:** Web `ChatDraftCard` with atomic confirm/cancel endpoints and quick-reply chips, plus Telegram inline confirmation and clarification keyboards.
+
+### Install or upgrade
+
+- Follow the [deployment guide](docs/CICD.md). The additive `harness_profile` migration adds `providers.harness_profile` (default `'auto'`). Back up PostgreSQL and preserve `.env` (especially `ENCRYPTION_KEY`) before upgrading.
+- Verify that API and web images use the same tested commit. Settings shows `Smart Finance v0.2.0` and the short commit SHA on CI builds.
+
 ## v0.1.0 — Self-hosted beta
 
 ### Included

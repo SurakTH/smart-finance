@@ -112,7 +112,10 @@ def handle(db,c,uid,text):
             field='income_account_id' if content.startswith('รายรับ') else 'expense_account_id'
             if len(accounts)==1:
                 values[field]=accounts[0].id;label=('รายรับ' if field.startswith('income') else 'รายจ่าย')+'ใช้บัญชี '+accounts[0].name+' เป็นค่าเริ่มต้น'
-    if not label:return 'บอกฉันได้เช่น จำไว้ว่า กาแฟลงหมวดอาหารและเครื่องดื่ม หรือ จำไว้ว่า ใช้บัญชีเงินสดเป็นหลัก ตั้งค่าอื่นและแก้ไขได้ที่ความจำส่วนตัวค่ะ'
+    if not label:
+        from .chat_dialogue import available
+        if available(db,c):return None
+        return 'บอกฉันได้เช่น จำไว้ว่า กาแฟลงหมวดอาหารและเครื่องดื่ม หรือ จำไว้ว่า ใช้บัญชีเงินสดเป็นหลัก ตั้งค่าอื่นและแก้ไขได้ที่ความจำส่วนตัวค่ะ'
     try:validate(db,c.workspace_id,Preferences(**values))
     except (HTTPException,ValueError):return 'ความชอบนี้ยังไม่ถูกต้องหรือเกิน20กฎค่ะ แก้ไขได้ที่ตั้งค่า AI'
     # A memory review supersedes monetary reviews; one plain confirmation has one meaning.

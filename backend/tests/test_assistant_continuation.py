@@ -69,10 +69,10 @@ def test_strict_thinking_api_accepts_complete_tool_roundtrip(assistant,stream,pr
 def test_followup_suggestion_without_amount_is_repaired_before_display(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant
     post(41200,on='2026-10-13')
-    state['responses']=[fetch(period='เมื่อวาน',metric='expense'),prose('อยากให้ดูเพิ่มอีกไหมคะ'),prose('เมื่อวานใช้ไป **412 บาท** ค่ะ')]
+    state['responses']=[fetch(period='เมื่อวาน',metric='expense'),prose('บันทึกเรียบร้อยแล้วค่ะ'),prose('เมื่อวานใช้ไป **412 บาท** ค่ะ')]
     reply=send('เมื่อวานละ')
     assert '**412 บาท**' in reply['content']
-    assert 'อยากให้ดูเพิ่ม' not in reply['content']
+    assert 'บันทึกเรียบร้อย' not in reply['content']
     assert len(state['calls'])==3
     assert 'บอกผลที่ผู้ใช้ถามพร้อมยอดรวม' in state['calls'][-1]['messages'][0]['content']
 
@@ -198,7 +198,7 @@ def test_upstream_protocol_diagnostics_never_save_raw_error_or_arbitrary_params(
 def test_natural_answer_repair_preserves_tool_state_without_rejected_prefill(assistant,stream):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;post(8000,on='2026-10-10')
     first={**fetch(period='สัปดาห์ที่แล้ว',metric='expense'),'reasoning_content':PRIVATE+'-read'}
-    bad={**prose('คุณใช้ไป 999999 บาทค่ะ'),'reasoning_content':PRIVATE+'-repair'}
+    bad={**prose('บันทึกเรียบร้อยแล้วค่ะ 999999 บาท'),'reasoning_content':PRIVATE+'-repair'}
     def strict_repair(body):
         if sum(m['role']=='system' for m in body['messages'])>1:
             return httpx.Response(400,json={'error':{'message':'Only one system message at the beginning is supported','param':'messages'}})
@@ -220,8 +220,8 @@ def test_natural_answer_repair_preserves_tool_state_without_rejected_prefill(ass
 
 @pytest.mark.parametrize('first,question',[
     (tool('lookup_workspace',{'queries':[{'resource':'balances'}]}),'ตอนนี้ฉันมีเงินเท่าไร?'),
-    (tool('query_finance',{'operation':'monthly_analysis'}),'ช่วงนี้เงินไหลออกเยอะไหมจ๊ะ'),
-    (tool('query_finance',{'operation':'search_transactions','start':'2026-10-01','end':'2026-10-14'}),'ช่วยไล่รายการช่วงนี้ให้หน่อยจ้า'),
+    (tool('fetch_finance',{'resource':'summary'}),'ช่วงนี้เงินไหลออกเยอะไหมจ๊ะ'),
+    (tool('fetch_finance',{'resource':'transactions','period':{'start':'2026-10-01','end':'2026-10-14'}}),'ช่วยไล่รายการช่วงนี้ให้หน่อยจ้า'),
 ])
 def test_legacy_read_tools_also_survive_continuation_failure(assistant,first,question):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;post(8000,on='2026-10-10')

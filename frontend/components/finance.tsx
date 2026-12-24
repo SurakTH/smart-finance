@@ -2,6 +2,7 @@
 import {ReceiptDetails,type ReceiptInfo} from "./receipt-details";
 import {imageInputError,transferredFiles} from "../lib/chat-images";
 import {ChatEvidence,type Evidence} from "./chat-evidence";
+import {ChatDraftCard,type PendingAction,type ClarificationState} from "./chat-draft-card";
 import {ChatMarkdown} from "./chat-markdown";
 import {useChatStream} from "./use-chat-stream";
 import {WorkspaceManager} from "./workspaces";
@@ -377,8 +378,10 @@ export default function Finance() {
       if(liveContext.current===context){setMessages(rows);setHasOlder(false);}return;
     }
     const last=!replace?messageRows.current.at(-1)?.id:undefined;
-    const data=await api<{items:Message[];has_older:boolean}>(base+'/conversations/'+room+'/messages/page'+(last?'?after='+last:''));
+    const data=await api<{items:Message[];has_older:boolean;pending_action?:PendingAction|null;clarification?:ClarificationState|null}>(base+'/conversations/'+room+'/messages/page'+(last?'?after='+last:''));
     if(selectedCid.current!==room||activeWid.current!==wid||liveContext.current!==context)return;
+    setPendingAction(data.pending_action||null);
+    setClarification(data.clarification||null);
     if(replace||!last){setMessages(data.items);setHasOlder(data.has_older);}else setMessages(old=>{const known=new Set(old.map(m=>m.id));return [...old,...data.items.filter(m=>!known.has(m.id))];});
   }
   async function loadOlder(){
@@ -394,12 +397,14 @@ export default function Finance() {
       setMessages(old=>{const known=new Set(old.map(m=>m.id));return [...data.items.filter(m=>!known.has(m.id)),...old];});
     }catch(e){if(liveContext.current===context)setError((e as Error).message);}finally{olderLock.current=false;setLoadingOlder(false);}
   }
+  const [pendingAction,setPendingAction]=useState<PendingAction|null>(null);
+  const [clarification,setClarification]=useState<ClarificationState|null>(null);
   useEffect(()=>{
-    setMessages([]);setHasOlder(false);followBottom.current=true;
+    setMessages([]);setHasOlder(false);setPendingAction(null);setClarification(null);followBottom.current=true;
     if(wid&&cid)loadChat(cid,true).catch(e=>{if(selectedCid.current===cid)setError(e.message);});
   },[wid,cid,focusMessage]);
   const liveContext=useRef('');liveContext.current=wid+cid+focusMessage;
-  const {draft:liveDraft,streamNotice,stopPreview}=useChatStream(wid,cid,isChat&&!focusMessage,messages.filter(m=>m.role==='assistant').at(-1)?.id||'',async()=>{await loadChat(cid);});
+  const {draft:liveDraft,streamNotice,stopPreview,streamConnected}=useChatStream(wid,cid,isChat&&!focusMessage,messages.filter(m=>m.role==='assistant').at(-1)?.id||'',async()=>{await loadChat(cid);await refresh();});
   useLayoutEffect(()=>{const el=chatScroll.current;if(el&&liveDraft&&followBottom.current&&!focusMessage)el.scrollTop=el.scrollHeight;},[liveDraft?.text,focusMessage]);
   const [stoppingJob,setStoppingJob]=useState('');
   const chatJob=jobs.find(j=>j.conversation_id===cid);
@@ -415,22 +420,39 @@ export default function Finance() {
     }catch(e){if(activeWid.current+':'+selectedCid.current===context)setError((e as Error).message);}
     finally{setStoppingJob(old=>old===context+':'+job?'':old);}
   }
+  async function decideAction(actionId:string,decision:'confirm'|'cancel'){
+    if(!cid)return;
+    await run(async()=>{
+      await api(base+'/conversations/'+cid+'/actions/'+actionId+'/'+decision,{});
+      await loadChat(cid);
+      await refresh();
+    });
+  }
+  async function pickChoice(choice:string){
+    if(!cid)return;
+    await run(async()=>{
+      await api(base+'/conversations/'+cid+'/messages',{text:choice});
+      await loadChat(cid);
+      await refresh();
+    });
+  }
   const hasPendingJobs = jobs.some((j) => j.status === "pending");
+  const hasLiveDraft = Boolean(liveDraft);
   useEffect(() => {
-    // A fast worker can finish between the first history fetch and job refresh.
-    // Keep the open room current even when no pending job was observed.
-    if (!hasPendingJobs && !(path === "/assistant" && cid) && path !== "/inbox") return;
+    // Eliminate permanent 2.5s idle polling when SSE is healthy!
+    // Only poll when jobs or an unconfirmed live draft are active without a healthy SSE stream, or on /inbox.
+    const needsChatFallback = path === "/assistant" && Boolean(cid) && (hasPendingJobs || hasLiveDraft) && !streamConnected;
+    const needsOtherPoll = (path !== "/assistant" && hasPendingJobs) || path === "/inbox";
+    if (!needsChatFallback && !needsOtherPoll) return;
     let cancelled = false;
     const timer = setInterval(async () => {
       try {
         await refresh();
-        if (cid) {
-          if (!cancelled) await loadChat(cid);
-        }
+        if (cid && path === "/assistant" && !cancelled) await loadChat(cid);
       } catch {}
     }, path === "/inbox" && !hasPendingJobs ? 10000 : 2500);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [hasPendingJobs, refresh, cid, base, path, focusMessage]);
+  }, [hasPendingJobs, hasLiveDraft, streamConnected, refresh, cid, base, path, focusMessage]);
   async function run(action: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -781,9 +803,10 @@ export default function Finance() {
                       <div className="ai-orb"><Sparkles size={32} /></div><p className="eyebrow">ผู้ช่วยการเงินของคุณ</p><h1>วันนี้ อยากคุย<br className="mobile-break" />เรื่องอะไร?</h1><p className="muted">มองภาพรวมเงินของคุณ หรือส่งสลิป<br />ให้ช่วยเตรียมรายการและยืนยันที่นี่</p>
                       <div className="chat-suggestions">{[{icon: Wallet, text: "ตอนนี้ฉันมีเงินเท่าไร?", detail: "ดูยอดสะสมจากบัญชีของคุณ"}, {icon: Paperclip, text: "อยากบันทึกจากสลิป", detail: "แนบรูป แล้วตรวจร่างก่อนยืนยัน"}, {icon: ChartNoAxesCombined, text: "เดือนนี้ใช้กับอะไรเยอะสุด?", detail: "ให้ช่วยอ่านและอธิบายข้อมูล"}, {icon: ArrowLeftRight, text: "เทียบรายจ่ายกับเดือนก่อนให้หน่อย", detail: "ดูว่าอะไรเพิ่มขึ้นหรือลดลง"}].map((prompt) => <button key={prompt.text} onClick={() => { if (chatInput.current) { chatInput.current.value = prompt.text; setChatText(prompt.text); chatInput.current.focus(); } }}><prompt.icon size={22} /><strong>{prompt.text}</strong><span>{prompt.detail}</span><ArrowUpRight size={16} /></button>)}</div>
                     </div>}
+                    {!focusMessage&&!liveDraft&&(pendingAction||clarification)&&<ChatDraftCard pendingAction={pendingAction} clarification={clarification} busy={busy||chatPending} onDecide={decideAction} onPickChoice={pickChoice}/>}
                     {liveDraft?.text&&<div className="message assistant live-answer" aria-label="คำตอบที่กำลังทยอยแสดง"><span className="message-author"><Sparkles size={17}/> Finance AI <small>กำลังตอบ · ยังไม่สมบูรณ์</small></span><ChatMarkdown text={liveDraft.text}/></div>}
                     {streamNotice&&<p className="stream-notice" role="status">{streamNotice}</p>}
-                    {(busy || chatPending || liveDraft) && !liveDraft?.text && messages.length > 0 && <div className="thinking" role="status"><span /><span /><span /> กำลังเตรียมคำตอบ</div>}
+                    {(busy || chatPending || liveDraft) && !liveDraft?.text && messages.length > 0 && <div className="thinking" role="status"><span /><span /><span /> {streamNotice || "กำลังเตรียมคำตอบ"}</div>}
                   </div>
                 </div>
                 <div className="chat-composer-dock">

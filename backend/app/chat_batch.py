@@ -30,7 +30,7 @@ def duplicate_state(db,wid,payload):
 
 
 def annotate(db,wid,payload):
-    if payload.get('type')=='management':return payload
+    if payload.get('type') in ('management','inbox_action','reversal'):return payload
     checks,warnings=duplicate_state(db,wid,payload)
     return {**payload,'duplicate_checks':checks,'duplicate_warnings':warnings}
 

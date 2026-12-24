@@ -38,7 +38,81 @@ def window(db,wid,cid,focus=None):
     following=db.scalars(base.where(after).order_by(Message.created_at,Message.id).limit(50)).all()
     return previous+[target]+following
 
-def page(db,wid,cid,before=None,after=None):
+def ui_state(db,wid,cid,user_id):
+    from .models import ChatAction,Conversation,Account,now
+    from .chat_dialogue import clarification_choices
+    c=db.get(Conversation,cid)
+    if not c or c.workspace_id!=wid or c.user_id!=user_id:
+        return dict(pending_action=None,clarification=None)
+    ctx=c.capture_context or {}
+    pending_action=None
+    action_id=ctx.get('review_action_id')
+    if action_id:
+        action=db.scalar(select(ChatAction).where(ChatAction.id==action_id,ChatAction.workspace_id==wid,ChatAction.conversation_id==cid,ChatAction.user_id==user_id,ChatAction.status=='pending',ChatAction.expires>now()))
+        if action:
+            p=action.payload or {}
+            ptype=p.get('type')
+            if ptype=='transactions':
+                action_type='transactions'
+                items=[dict(kind=x['transaction']['kind'],description=x['transaction']['description'],amount_satang=x['transaction']['amount'],occurred_on=x['transaction']['occurred_on'],summary=x.get('after','')) for x in p.get('items',[])]
+                total=sum(i['amount_satang'] for i in items)
+            elif ptype=='management':
+                action_type='management'
+                items=[dict(kind=s.get('operation','management'),description=s.get('operation',''),amount_satang=s.get('amount') or (s.get('data') or {}).get('amount') or (s.get('data') or {}).get('target') or 0,occurred_on=(s.get('data') or {}).get('occurred_on') or '') for s in p.get('steps',[])]
+                total=None
+            elif ptype=='inbox_action':
+                action_type='inbox_action'
+                items=[dict(kind=s.get('action','inbox'),description=(s.get('transaction') or {}).get('description') or s.get('description',''),amount_satang=(s.get('transaction') or {}).get('amount') or s.get('amount') or 0,occurred_on=(s.get('transaction') or {}).get('occurred_on') or '') for s in p.get('steps',[])]
+                total=sum(i['amount_satang'] for i in items if i['kind']=='confirm')
+            elif p.get('mode')=='reverse':
+                action_type='reverse'
+                tx=p.get('transaction') or {}
+                items=[dict(kind=tx.get('kind','expense'),description=tx.get('description',''),amount_satang=tx.get('amount',0),occurred_on=tx.get('occurred_on',''))]
+                total=tx.get('amount',0)
+            elif p.get('target'):
+                action_type='edit'
+                tx=p.get('transaction') or {}
+                items=[dict(kind=tx.get('kind','expense'),description=tx.get('description',''),amount_satang=tx.get('amount',0),occurred_on=tx.get('occurred_on',''))]
+                total=tx.get('amount',0)
+            else:
+                action_type='transaction'
+                tx=p.get('transaction') or {}
+                items=[dict(kind=tx.get('kind','expense'),description=tx.get('description',''),amount_satang=tx.get('amount',0),occurred_on=tx.get('occurred_on',''))]
+                total=tx.get('amount',0)
+            pending_action=dict(
+                id=action.id,
+                code=action.code,
+                action_type=action_type,
+                summary=p.get('after',''),
+                before=p.get('before'),
+                reason=p.get('reason'),
+                items=items,
+                total_satang=total,
+                expires_at=action.expires,
+                review_message_id=ctx.get('review_message_id'),
+                duplicate_warnings=p.get('duplicate_warnings') or [],
+            )
+    clarification=None
+    followup=ctx.get('ai_followup') or {}
+    if followup.get('expires',0)>now() and followup.get('draft'):
+        field=followup.get('field','')
+        target=followup['draft']
+        if field.startswith('transactions.'):
+            parts=field.split('.')
+            if len(parts)==3 and parts[1].isdigit() and int(parts[1])<len(target.get('transactions') or []):
+                target=target['transactions'][int(parts[1])]
+                field=parts[2]
+        opts=clarification_choices(db,c,target,field)
+        if opts:
+            clarification=dict(
+                field=field,
+                choices=[dict(label=a.name,value=a.name) for a in opts[:10]],
+                expires_at=followup['expires'],
+            )
+    return dict(pending_action=pending_action,clarification=clarification)
+
+
+def page(db,wid,cid,before=None,after=None,user_id=None):
     from fastapi import HTTPException
     if before and after:raise HTTPException(422,'เลือก cursor ได้ครั้งละทิศทางเดียว')
     base=select(Message).where(Message.workspace_id==wid,Message.conversation_id==cid)
@@ -50,6 +124,8 @@ def page(db,wid,cid,before=None,after=None):
     query=base.where(older(target)) if before else base.where(newer(target)) if after else base
     rows=db.scalars(query.order_by(Message.created_at,Message.id).limit(50) if after else query.order_by(Message.created_at.desc(),Message.id.desc()).limit(50)).all()
     if not after:rows=list(reversed(rows))
+    state=ui_state(db,wid,cid,user_id) if user_id else dict(pending_action=None,clarification=None)
     return {'items':[dict(id=m.id,role=m.role,content=m.content,attachment_id=m.attachment_id,references=m.references) for m in rows],
             'has_older':bool(rows and db.scalar(base.where(older(rows[0])).with_only_columns(Message.id).limit(1))),
-            'has_newer':bool(rows and db.scalar(base.where(newer(rows[-1])).with_only_columns(Message.id).limit(1)))}
+            'has_newer':bool(rows and db.scalar(base.where(newer(rows[-1])).with_only_columns(Message.id).limit(1))),
+            **state}

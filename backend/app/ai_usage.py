@@ -106,9 +106,14 @@ class Meter:
 def tracked_stream(db,job,p,client,*args,**kwargs):
     import time
     started=time.monotonic()
-    # Commit the reservation before network I/O; crashes conservatively retain it.
-    with SessionLocal.begin() as billing:
-        row,price=reserve(billing,job,p,kwargs.get('json',{}))
+    is_sqlite=db is not None and db.bind is not None and db.bind.dialect.name=='sqlite'
+    # Commit the reservation before network I/O on PostgreSQL; on SQLite reuse
+    # the active session to avoid single-writer lock deadlocks with worker.py.
+    if is_sqlite:
+        row,price=reserve(db,job,p,kwargs.get('json',{}))
+    else:
+        with SessionLocal.begin() as billing:
+            row,price=reserve(billing,job,p,kwargs.get('json',{}))
     meter=None;ok=False;failure=None;details={}
     try:
         with client.stream(*args,**kwargs) as response:
@@ -132,10 +137,16 @@ def tracked_stream(db,job,p,client,*args,**kwargs):
         job._usage_events=getattr(job,'_usage_events',[])+[event]
         from .ai_diagnostics import record
         record(job,'request',provider_id=p.id,status='ok' if ok else 'failed',error=failure,**details,duration_ms=int((time.monotonic()-started)*1000),input_tokens=row.input_tokens,output_tokens=row.output_tokens,estimated=row.estimated)
-        with SessionLocal.begin() as billing:
-            current=billing.get(AIUsage,row.id)
+        if is_sqlite:
+            current=db.get(AIUsage,row.id)
             if current:
                 for key in ('status','input_tokens','output_tokens','estimated','cost'):setattr(current,key,getattr(row,key))
+            db.flush()
+        else:
+            with SessionLocal.begin() as billing:
+                current=billing.get(AIUsage,row.id)
+                if current:
+                    for key in ('status','input_tokens','output_tokens','estimated','cost'):setattr(current,key,getattr(row,key))
 
 def recover(db,job):
     for event in getattr(job,'_usage_events',[]):

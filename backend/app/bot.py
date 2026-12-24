@@ -4,7 +4,7 @@ import os
 import logging
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message as TGMessage
+from aiogram.types import Message as TGMessage, CallbackQuery
 from sqlalchemy import select, delete
 from .db import SessionLocal
 from .models import LinkCode, TelegramLink, Membership, Workspace, now
@@ -37,7 +37,7 @@ async def start(message: TGMessage):
             db.execute(delete(TelegramLink).where(TelegramLink.telegram_id==str(message.from_user.id)))
             db.add(TelegramLink(telegram_id=str(message.from_user.id),workspace_id=code.workspace_id,user_id=code.user_id))
             db.delete(code); success=True
-    await message.answer('เชื่อมต่อแล้วค่ะ คุยกับฉันได้เลย เช่น ถามยอดเงิน หรือส่งรูปสลิปพร้อมคำบรรยาย ฉันจะใช้ AI ตามที่ตั้งไว้ในพื้นที่นี้ ถ้าต้องบันทึกหรือแก้ข้อมูล ฉันจะทวนให้ตรวจ แล้วรอคุณพิมพ์ ยืนยัน ก่อนค่ะ พิมพ์ /new หรือ /reset เพื่อเริ่มบทสนทนาใหม่ได้ ข้อความและรูปช่องทางนี้ผ่าน Telegram' if success else 'รหัสไม่ถูกต้องหรือหมดอายุ')
+    await message.answer('เชื่อมต่อแล้วค่ะ คุยกับฉันได้เลย เช่น ถามยอดเงิน หรือส่งรูปสลิปพร้อมคำบรรยาย ฉันจะใช้ AI ตามที่ตั้งไว้ในพื้นที่นี้ ถ้าต้องบันทึกหรือแก้ข้อมูล ฉันจะทวนให้ตรวจ แล้วกดปุ่มยืนยันหรือพิมพ์ ยืนยัน ได้เลยค่ะ พิมพ์ /new หรือ /reset เพื่อเริ่มบทสนทนาใหม่ได้ ข้อความและรูปช่องทางนี้ผ่าน Telegram' if success else 'รหัสไม่ถูกต้องหรือหมดอายุ')
 
 @dp.message(Command('unlink'))
 async def unlink(message: TGMessage):
@@ -53,6 +53,17 @@ def text_capture(db,telegram_id,message_id,text):
 @dp.message(Command('new','reset'))
 async def new_chat(message: TGMessage, bot: Bot):
     await capture(message,bot)
+
+@dp.callback_query(F.data.startswith('cb:'))
+async def inline_action(callback: CallbackQuery):
+    if not callback.message or callback.message.chat.type!='private':
+        await callback.answer(); return
+    from .telegram_chat import resolve_callback
+    with SessionLocal.begin() as db:
+        result=resolve_callback(db,callback.from_user.id,callback.id,callback.data or '')
+    try:await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:pass
+    await callback.answer(result[:180] if result and len(result)<180 else 'ดำเนินการแล้วค่ะ')
 
 @dp.message(F.text | F.photo)
 async def capture(message: TGMessage, bot: Bot):
@@ -71,8 +82,6 @@ async def capture(message: TGMessage, bot: Bot):
     text=(message.caption or '') if message.photo else (message.text or '')
     with SessionLocal.begin() as db:
         reply=submit(db,message.from_user.id,message.message_id,text,data)
-    # Every linked reply (including confirmations) is committed with its outbox.
-    # Unlinked validation is the only reply that has no authorized room to queue.
     if reply=='กรุณาเชื่อมต่อจากเว็บก่อน':await message.answer(reply,parse_mode=None)
 
 async def start_delivery(bot: Bot):

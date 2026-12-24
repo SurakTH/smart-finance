@@ -79,7 +79,8 @@ def target(p):
 
 def serialize(p):
     from .ai_connections import credential
-    return {**{k:getattr(p,k) for k in ('id','connection_id','kind','model','task','priority','name','endpoint','enabled','timeout_seconds','retries','max_tokens','temperature','reasoning_effort','supports_images')},'has_key':bool(credential(p))}
+    from .harness_profile import resolve_profile
+    return {**{k:getattr(p,k) for k in ('id','connection_id','kind','model','task','priority','name','endpoint','enabled','timeout_seconds','retries','max_tokens','temperature','reasoning_effort','supports_images','harness_profile')},'effective_harness_profile':resolve_profile(p),'has_key':bool(credential(p))}
 
 def lock(db,wid):
     db.scalar(select(Workspace).where(Workspace.id==wid).with_for_update())
@@ -186,9 +187,9 @@ def probe(db,wid,pid,models=False):
             from .ai_parameters import parameters
             kwargs={} if models else {'json':{'model':p.model,'messages':[{'role':'user','content':'Reply OK.'}],**parameters(p),'stream':False}}
             if not models and p.task=='chat':
-                from .chat_dialogue import tool
-                from .ai import assistant_tools
-                kwargs['json'].update(tools=assistant_tools(),tool_choice='auto')
+                from .assistant_tools import catalog_for_profile
+                from .harness_profile import resolve_profile
+                kwargs['json'].update(tools=catalog_for_profile(resolve_profile(p),has_images=bool(p.supports_images)),tool_choice='auto')
                 if p.supports_images:
                     import base64,io
                     from PIL import Image

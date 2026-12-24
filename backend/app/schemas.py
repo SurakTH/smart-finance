@@ -62,6 +62,7 @@ class ProviderInput(BaseModel):
     temperature: int = Field(default=10, ge=0, le=200)
     reasoning_effort: Literal['default','none','minimal','low','medium','high','xhigh'] = 'default'
     supports_images: bool = False
+    harness_profile: Literal['auto','standard','compact'] = 'auto'
 
     @field_validator('max_tokens')
     @classmethod

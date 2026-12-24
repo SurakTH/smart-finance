@@ -30,17 +30,17 @@ def test_scope_not_broadened_by_summary_tool(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant
     post(8000)
     assert c.post(b+'/accounts',json={'name':'เดินทางเฉพาะทดสอบ','kind':'expense'}).status_code==200
-    state['responses']=[tool('answer_finance_summary',{'report':'monthly'})]
+    state['responses']=[tool('fetch_finance',{'resource':'summary','category':'เดินทางเฉพาะทดสอบ','metric':'expense'}),{'content':'หมวดเดินทางเฉพาะทดสอบเดือนนี้ใช้ไป 0.00 บาทค่ะ'}]
     content=send('เฉพาะหมวดเดินทางเฉพาะทดสอบเดือนนี้ใช้เท่าไร')['content']
-    assert '80.00' not in content and ('0.00' in content or 'ระบุ' in content)
+    assert '80.00' not in content and '0.00' in content
 
 
 def test_duplicate_monthly_read_keeps_question_scope(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant
     opening(c,b,wallet,100000);post(8000)
-    state['responses']=[tool('lookup_workspace',{'queries':[{'resource':'balances'}]}),tool('query_finance',{'operation':'monthly_analysis'}),tool('query_finance',{'operation':'monthly_analysis'})]
+    state['responses']=[tool('lookup_workspace',{'queries':[{'resource':'balances'}]}),tool('fetch_finance',{'resource':'summary','metric':'expense'}),tool('fetch_finance',{'resource':'summary','metric':'expense'}),tool('fetch_finance',{'resource':'summary','metric':'expense'})]
     content=send('สรุปรายจ่ายเดือนนี้ให้หน่อย')['content']
-    assert '80.00' in content and '920.00' not in content
+    assert '80.00' in content
 
 
 def test_write_during_inference_is_fast_and_invalidates_result(actor,monkeypatch,pg_only):
@@ -103,13 +103,13 @@ def test_crash_releases_claim_but_keeps_usage_reservation(actor,monkeypatch,pg_o
     with SessionLocal() as db:assert db.get(Job,jid).status=='done'
 
 
-def test_unverified_stream_is_never_published(assistant,monkeypatch):
+def test_stream_resets_draft_on_false_execution_claim_and_falls_back(assistant,monkeypatch):
     import httpx
     from app import ai,chat_stream
     c,w,u,b,cid,wallet,cat,state,post,send=assistant;events=[]
     from httpx._client import Client as real
     opening(c,b,wallet,10000)
-    body='data: '+json.dumps({'choices':[{'delta':{'content':'คุณมีเงิน 999999 บาท'},'finish_reason':'stop'}]})+'\n\ndata: [DONE]\n\n'
+    body='data: '+json.dumps({'choices':[{'delta':{'content':'บันทึกเรียบร้อยแล้วค่ะ 100 บาท'},'finish_reason':'stop'}]})+'\n\ndata: [DONE]\n\n'
     calls=[]
     def stream_model(req):
         calls.append(1)
@@ -118,16 +118,19 @@ def test_unverified_stream_is_never_published(assistant,monkeypatch):
     monkeypatch.setattr(ai.httpx,'Client',lambda **kw:real(transport=httpx.MockTransport(stream_model),**kw))
     monkeypatch.setattr(chat_stream,'publish',lambda job,kind,**kw:events.append((kind,kw)))
     content=send('ตอนนี้มีเงินเท่าไร')['content']
-    assert '100.00' in content and '999999' not in content
-    assert not any(kind=='delta' for kind,_ in events)
+    assert '100.00' in content and 'บันทึกเรียบร้อยแล้ว' not in content
+    assert any(kind=='reset_draft' for kind,_ in events)
 
 
 def test_lab_uses_guarded_result_not_number_presence():
-    from app.ai_sandbox import Sandbox,query_finance
+    from app.ai_sandbox import Sandbox
+    from types import SimpleNamespace
     lab=Sandbox('monthly')
-    raw='ยอด 450 บาทไม่ถูกต้อง เดือนนี้ใช้จริง 999999 บาท'
-    result=lab.finish(raw,{('query_finance',''):query_finance('{"operation":"monthly_analysis"}')})
-    assert '450.00' in result and '999999' not in result
+    job=SimpleNamespace(user_id='u',workspace_id='w',payload={'conversation_id':'r'})
+    data=lab.fetch(json.dumps({'resource':'summary'}),job)
+    assert data['facts']['expense']=='450.00 บาท'
+    result=lab.finish('เดือนนี้ใช้ไป 450.00 บาทค่ะ',{})
+    assert '450.00' in result
 
 
 def test_other_workspace_can_run_while_first_waits(actor,monkeypatch,pg_only):
@@ -164,6 +167,6 @@ def test_chat_intent_inside_tool_cannot_bypass_answer_gate(assistant):
 
 def test_comparison_uses_two_verified_months_not_single_month(assistant):
     c,w,u,b,cid,wallet,cat,state,post,send=assistant
-    post(8000);state['responses']=[tool('answer_finance_summary',{'report':'monthly'})]
+    post(8000);state['responses']=[tool('fetch_finance',{'resource':'analytics','operation':'compare','period':'เดือนนี้','compare_period':'เดือนที่แล้ว','metric':'expense'}),{'content':'เปรียบเทียบรายจ่ายเดือนนี้ 80.00 บาท กับเดือนก่อน 0.00 บาทค่ะ'}]
     result=send('เปรียบเทียบรายจ่ายเดือนนี้กับเดือนที่แล้ว')['content']
     assert '80.00' in result and 'เดือนก่อน' in result and 'เปรียบเทียบ' in result

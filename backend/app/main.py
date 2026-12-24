@@ -17,7 +17,7 @@ from .ledger import initialize_workspace, post, get_scoped, account_balances
 
 from .reporting import transaction_report, monthly_report, active_entry, insights_report
 
-app = FastAPI(title='Smart Finance', version='0.1.0', docs_url='/docs')
+app = FastAPI(title='Smart Finance', version='0.2.0', docs_url='/docs')
 
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -383,7 +383,25 @@ def messages(wid: str, cid: str, focus_id: str | None = Query(None,min_length=36
 def message_page(wid: str,cid: str,before: str|None=Query(None,min_length=36,max_length=36),after: str|None=Query(None,min_length=36,max_length=36),member: Membership=Depends(workspace_member),db: DBSession=Depends(get_db,scope='function')):
     owned_conversation(db,wid,cid,member.user_id)
     from .chat_search import page
-    return page(db,wid,cid,before,after)
+    return page(db,wid,cid,before,after,user_id=member.user_id)
+
+@app.post('/workspaces/{wid}/conversations/{cid}/actions/{action_id}/{decision}')
+def decide_chat_action(wid: str, cid: str, action_id: str, decision: Literal['confirm','cancel'], member: Membership = Depends(workspace_member), db: DBSession = Depends(get_db, scope='function')):
+    from .models import ChatAction, now
+    c = owned_conversation(db, wid, cid, member.user_id)
+    action = db.scalar(select(ChatAction).where(ChatAction.id == action_id, ChatAction.workspace_id == wid, ChatAction.conversation_id == cid, ChatAction.user_id == member.user_id))
+    if not action:
+        raise HTTPException(404, 'ไม่พบข้อเสนอในห้องนี้')
+    label = 'ยืนยัน' if decision == 'confirm' else 'ยกเลิก'
+    c.updated_at = now()
+    db.add(Message(workspace_id=wid, conversation_id=cid, role='user', content=label, created_at=message_time(db, wid, cid)))
+    db.flush()
+    from .chat_actions import handle, bind_review
+    reply = handle(db, c, member.user_id, f'{label} {action.code}', allow_model_dialogue=True)
+    message = Message(workspace_id=wid, conversation_id=cid, role='assistant', content=reply or 'ดำเนินการแล้วค่ะ', created_at=message_time(db, wid, cid))
+    db.add(message); db.flush()
+    bind_review(db, c, member.user_id, message)
+    return {'ok': True, 'status': action.status, 'message': message.content}
 
 @app.delete('/workspaces/{wid}/conversations/{cid}')
 def remove_conversation(wid: str, cid: str, member: Membership = Depends(workspace_member), db: DBSession = Depends(get_db, scope='function')):
@@ -443,6 +461,8 @@ def stop_chat(wid:str,cid:str,jid:str,user:User=Depends(current_user),db:DBSessi
     job=db.scalar(select(Job).where(Job.id==jid).execution_options(populate_existing=True))
     if job.status!='pending':return {'job_id':jid,'status':job.status}
     control.stop_requested=True;db.flush()
+    from .chat_stop import signal_stop
+    signal_stop(jid)
     # Queued jobs can finish cancellation now; a running job is locked by its
     # worker and will observe the durable flag without waiting for that lock.
     # Inserting the stop notice needs a workspace FK lock. Do not wait if a

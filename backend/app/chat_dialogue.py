@@ -15,7 +15,7 @@ from .chat_actions import prepare_review,summary
 class TransactionSuggestion(BaseModel):
     model_config=ConfigDict(extra='forbid')
     intent: Literal['create','clarify','chat'] = 'create'
-    kind: Literal['income','expense','transfer','card_payment'] | None = None
+    kind: Literal['opening','income','expense','transfer','card_payment'] | None = None
     description: str | None = Field(default=None,min_length=1,max_length=300)
     amount: int | None = Field(default=None,strict=True,gt=0,le=100_000_000_000)
     account_id: UUID | None = None
@@ -57,7 +57,7 @@ def named_references(db,c,raw):
     data=Suggestion.model_validate_json(raw).model_dump(mode='json',exclude_unset=True)
     for item in [data,*(data.get('transactions') or [])]:
         kind=item.get('kind')
-        for name,kinds in [('account',('asset','liability') if kind in (None,'expense') else ('asset',)),('category',(kind,) if kind in ('expense','income') else ('expense','income')),('other_account',('asset','liability'))]:
+        for name,kinds in [('account',('asset','liability') if kind in (None,'expense','opening') else ('asset',)),('category',(kind,) if kind in ('expense','income') else ('expense','income')),('other_account',('asset','liability'))]:
             value=item.pop(name,None)
             if value is None:continue
             rows=list(db.scalars(select(Account.id).where(Account.workspace_id==c.workspace_id,Account.kind.in_(kinds),func.lower(Account.name)==value.strip().lower()).limit(2)))
@@ -133,7 +133,7 @@ def continuing(db,c,user_id,data):
 def clarification_choices(db,c,draft,field):
     """Only currently eligible references from the active workspace."""
     kind=draft.get('kind')
-    if field=='account_id':kinds=('asset','liability') if kind=='expense' else ('asset',)
+    if field=='account_id':kinds=('asset','liability') if kind in ('expense','opening') else ('asset',)
     elif field=='category_id' and kind in ('expense','income'):kinds=(kind,)
     elif field=='other_account_id' and kind in ('transfer','card_payment'):kinds=('asset',) if kind=='transfer' else ('liability',)
     else:return []
@@ -259,7 +259,7 @@ def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=
     if data.amount is None:return ask('ยอดเท่าไหร่คะ?','amount')
     if receipt and not receipt.get('occurred_on') and data.occurred_on is None:return ask('วันที่ในสลิปอ่านไม่ชัดค่ะ รายการนี้เกิดวันที่เท่าไหร่คะ?','occurred_on')
     if not data.description or '\n' in data.description:return ask('รายการนี้เป็นค่าอะไรคะ?','description')
-    allowed=('asset','liability') if data.kind=='expense' else ('asset',)
+    allowed=('asset','liability') if data.kind in ('expense','opening') else ('asset',)
     from .assistant_preferences import defaults
     default_account,default_category=defaults(db,c.workspace_id,user_id,data.kind,data.description)
     wallet=rows.get(str(data.account_id)) if data.account_id else default_account
@@ -270,7 +270,9 @@ def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=
     if wallet.kind not in allowed:return ask('บัญชีนี้ใช้เป็นต้นทางของรายการนี้ไม่ได้ค่ะ เลือกบัญชีอีกครั้งนะคะ','account_id')
     data=data.model_copy(update={'account_id':UUID(str(wallet.id))})
     category=None if data.category_choice=='ask' else rows.get(str(data.category_id)) if data.category_id else default_category;destination=rows.get(str(data.other_account_id))
-    if data.kind in ('income','expense'):
+    if data.kind=='opening':
+        category=None;destination=None
+    elif data.kind in ('income','expense'):
         if data.category_choice=='ask':
             data=data.model_copy(update={'category_id':None})
             return ask('จัดเข้าหมวดไหนคะ?','category_id')

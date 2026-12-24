@@ -80,7 +80,7 @@ def test_stated_amount_omitted_by_model_is_rechecked_not_parsed_by_backend(assis
     c,w,u,b,cid,wallet,cat,state,post,send=assistant
     def recovery(body):
         assert body['response_format']['json_schema']['name']=='assistant_action'
-        assert 'Registered tool descriptions' in body['messages'][0]['content']
+        assert 'Available tools:' in body['messages'][0]['content']
         return {'content':json.dumps({'tool':'prepare_transaction','arguments':dict(intent='create',kind='expense',description='กาแฟ',amount=8000,account_id=wallet,category_id=cat)})}
     state['responses']=[tool('prepare_transaction',dict(intent='create',kind='expense',description='กาแฟ',account_id=wallet,category_id=cat)),recovery]
     value=send('จดกาแฟ80บาทจากเงินสด')
@@ -134,7 +134,7 @@ def test_balance_filter_conflict_explains_fields_and_repairs_same_read(assistant
     def recovery(body):
         assert 'tools' not in body and '_answer' not in json.dumps(body['response_format'])
         feedback=json.loads(body['messages'][-1]['content'])
-        assert {v['field'] for v in feedback['issues']}=={'period','metric'}
+        assert {v['field'] for v in feedback['issues']}=={'metric'}
         assert 'accumulated wallet balance' in feedback['message']
         return {'content':json.dumps({'tool':'fetch_finance','arguments':{'resource':'balances','account_id':wallet}})}
     state['responses']=[tool('fetch_finance',dict(resource='balances',period='วันนี้',metric='expense',account_id=wallet)),recovery,{'content':json.dumps({'tool':'_answer','arguments':{'content':'ยอดสุทธิ 0.00 บาท'}})}]
@@ -150,7 +150,7 @@ def test_mixed_batch_repair_keeps_array_and_confirms_all_items_once(assistant):
         variants=body['response_format']['json_schema']['schema']['anyOf']
         arguments=next(v['properties']['arguments'] for v in variants if v['properties']['tool']['enum']==['prepare_transaction'])
         assert 'transactions' in arguments['required'] and 'amount' not in arguments['properties']
-        assert 'Keep its separate items' in body['messages'][-1]['content']
+        assert 'transactions array' in body['messages'][-1]['content']
         return {'content':json.dumps({'tool':'prepare_transaction','arguments':dict(intent='create',transactions=items)})}
     state['responses']=[tool('prepare_transaction',dict(intent='create',amount=7500,transactions=items)),recovery]
     answer=send('จดข้าว55บาทกับน้ำ20บาท จ่ายเงินสด')

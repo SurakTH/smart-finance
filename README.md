@@ -26,7 +26,7 @@ Smart Finance combines a Thai-first chat interface with a double-entry ledger. T
 
 These examples describe supported flows. Model-backed interpretation and receipt reading depend on the configured model. The [assistant guide](docs/AI_ASSISTANT.md) lists supported operations and examples.
 
-**Web and Telegram.** Use the dedicated web chat to paste images, follow streamed replies, stop a response, search saved conversations or start a temporary one. A linked Telegram bot uses the workspace's Chat routing and supports text, captioned receipts and typed confirmation. Use `/new` or `/reset` on Telegram to start a fresh conversation. Telegram messages and images pass through Telegram.
+**Web and Telegram.** Use the dedicated web chat to paste images, follow streamed replies, edit drafts inline on `ChatDraftCard`, stop a response, search saved conversations or start a temporary one. A linked Telegram bot uses the workspace's Chat routing with native `/` command menu (`/menu`, `/balance`, `/summary`, `/budget`, `/recent`, `/inbox`, `/workspace`, `/new`, `/stop`, `/help`, `/unlink`), instant SQL views, HTML-formatted replies with budget progress bars, live typing/streaming status with stop button, receipt photos/image documents and inline confirmation keyboards. Telegram messages and images pass through Telegram.
 
 ## Explore the app
 
@@ -37,7 +37,7 @@ These examples describe supported flows. Model-backed interpretation and receipt
 | **Transactions and accounts** | Record income, expenses, opening balances, transfers and credit-card payments. Correct or reverse a posted entry with a history of the change. |
 | **Dashboard and Insights** | Browse monthly cash flow and current balances. Analyze today, yesterday, this week or a custom range by category and account, compare with the preceding period and drill into transactions. |
 | **Planning** | Set category budgets and savings goals. Recurring schedules prepare proposals for review. |
-| **Statement import and export** | Map CSV columns, review duplicate candidates, confirm a batch and export transactions or correction history. CSV import runs without calling an AI provider. |
+| **Statement import and export** | Import CSV, XLSX (multi-sheet with auto header detection) or text-based PDF (optional password) statements, map columns, review duplicate candidates, confirm a batch and export transactions or correction history. Statement import runs without calling an AI provider. |
 | **Workspaces and offline** | Keep personal and shared workspaces separate through membership checks. Install the PWA and opt into encrypted snapshots and drafts for offline access. |
 
 <details>
@@ -65,7 +65,7 @@ flowchart LR
 
 - **Financial answers have a source.** The model selects tools for balances (current or historical `as_of`), totals, budgets, transactions, insights, trends or rankings, plus a deterministic `calculate` tool for ratios/installments/goal timelines. The backend checks the workspace and filters, computes monetary results in SQL and attaches verified Evidence Cards. `compact` mode additionally verifies explicit baht amounts in prose against SQL `facts` and `calculate` outputs (Profile-Aware Tiered Trust).
 - **Hybrid harness profiles (`auto | standard | compact`).** `standard` serves a static 8-tool catalog with immutable KV-cache-safe prefixes, parallel read calls, direct single-call vision and relaxed Tiered Trust for cloud/large models. `compact` uses a lean catalog with `load_toolkit`, sequential calls, non-duplicated JSON-schema fallback, 2-stage cached receipt OCR with non-downgrading retries, conflict-free single/batch draft normalization and small-model draft completion guards for Ollama and small local models.
-- **Interactive drafts and ledger posting.** Drafts survive follow-ups while the user supplies missing details. Web Chat renders `ChatDraftCard` with atomic confirm/cancel buttons and quick-reply chips; Telegram offers inline confirmation and clarification keyboards. Only an authenticated confirmation applies a reviewed change (including `opening` balances, cross-kind edits, `reverse` voids, `allocate_goal`, `edit_recurring` and AI Inbox actions). Amounts are integer satang. Corrections retain the original journal and its history.
+- **Interactive drafts and ledger posting.** Drafts survive follow-ups while the user supplies missing details. Web Chat renders `ChatDraftCard` with inline quick-edit (description, amount, date, account, category/destination, and batch item removal), atomic confirm/cancel buttons and quick-reply chips; Telegram offers inline confirmation, clarification, Inbox approval and instant menu keyboards. Only an authenticated confirmation applies a reviewed change (including `opening` balances, cross-kind edits, `reverse` voids, `allocate_goal`, `edit_recurring` and AI Inbox actions). Amounts are integer satang. Corrections retain the original journal and its history.
 - **Provider routing is configurable.** Use Ollama, Gemini, OpenRouter, Groq or an OpenAI-compatible endpoint. Share a connection across Chat and Extract model profiles, choose a `harness_profile`, order fallbacks (with profile-matched prompts) and set timeouts, retries, Thinking, temperature and output limits where supported. Provider keys are encrypted on the backend. The workspace's Cloud AI setting governs hosted model routes.
 
 See the [architecture](docs/ARCHITECTURE.md), [assistant runtime](docs/AI_RUNTIME.md), [model settings](docs/MODEL_SETTINGS.md) and [AI Lab and settings guide](docs/AI_SETTINGS_HUB.md).
@@ -108,8 +108,8 @@ cd smart-finance
 python3 scripts/configure.py
 # Required if GHCR packages are private (use a PAT with read:packages):
 # docker login ghcr.io
-SF_IMAGE_TAG=v0.2.1 docker compose -f compose.yaml -f compose.release.yaml pull
-SF_IMAGE_TAG=v0.2.1 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait --wait-timeout 180
+SF_IMAGE_TAG=v0.3.0 docker compose -f compose.yaml -f compose.release.yaml pull
+SF_IMAGE_TAG=v0.3.0 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait --wait-timeout 180
 docker compose -f compose.yaml -f compose.release.yaml exec api python -m app.bootstrap
 ```
 

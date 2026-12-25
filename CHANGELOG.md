@@ -1,5 +1,21 @@
 # Smart Finance releases
 
+## v0.3.0 — Telegram Pro UX, Mobile Web Chat Fix, Quick-Edit & Multi-Format Statements
+
+### Included
+
+- **Telegram Pro UX:** Registered 11 native `/` commands via `set_my_commands` and `MenuButtonCommands()` (`/menu`, `/balance`, `/summary`, `/budget`, `/recent`, `/inbox`, `/workspace`, `/new`, `/stop`, `/help`, `/unlink`) with instant zero-AI-token SQL views, interactive in-place card navigation, workspace switching, and atomic AI Inbox approve/reject actions. Added Markdown-to-safe-HTML formatting (escaping, `http`/`https`-only links, lossless chunking, Unicode budget progress bars, plain-text fallback on `TelegramBadRequest`), uncompressed receipt document uploads (`image/jpeg`, `image/png`, `image/webp` ≤ 8 MB), live typing/stage/delta streaming over Redis Pub/Sub with scoped `⏹ หยุด` button, `<thought>` block stripping, and in-process `ACTIVE_STREAM_JOBS` anti-race deduplication with orphan placeholder cleanup.
+- **Mobile Web AI Chat Keyboard Fix:** Pinned `.assistant-shell` to `visualViewport` (`height` + `offsetTop`, `resize`/`scroll`/`orientationchange`) with `html.chat-viewport-lock` and `env(safe-area-inset-top)` to fix iOS Safari/PWA keyboard jump and blank gap issues. Added orientation-aware baseline height detection for both iOS and Android Chrome (`interactiveWidget: "resizes-content"`) and auto-compacted non-essential composer helper chrome while the mobile keyboard is open.
+- **ChatDraftCard Inline Quick-Edit:** Added `PATCH /workspaces/{wid}/conversations/{cid}/actions/{action_id}` and enriched `ui_state()` with account/category/destination metadata and `editable` flags. Users can edit description, amount, date, account, category/destination (and reason on corrections) or remove individual batch items directly on `ChatDraftCard` with zero AI calls, full `TransactionInput`/`CorrectionInput` validation, duplicate warning recalculation, and synchronized review history.
+- **Deterministic XLSX & PDF Statement Imports:** Extended `/imports` beyond CSV (≤ 2 MB) to parse `.xlsx` (≤ 5 MB, multi-sheet auto-selection across cover sheets, auto header-row detection, zip-bomb bounds ≤ 30 MB / ≤ 500 entries, native Excel dates/numbers) and text-based `.pdf` statements (≤ 5 MB / ≤ 30 pages, multi-page table merging with repeated-header skip, borderless text-strategy fallback, optional `pdf_password` never persisted, scanned-PDF guard, legacy `.xls` rejection). Added mixed Excel/Thai date parsing, Thai/English month names, parenthesized negatives, `THB`/`บาท` suffixes, real row numbers, and 3-row sample previews in the UI.
+- **Dependencies & Verification:** Added pinned `openpyxl==3.1.5`, `pdfplumber==0.11.9`, `pypdf==6.6.0` (plus transitive `charset-normalizer==3.5.3`, `et_xmlfile==2.0.0`, `pdfminer.six==20251230`, `pypdfium2==5.16.0`). Verified with 904/904 PostgreSQL 17 backend tests, 55/55 Desktop + 56/56 Mobile Playwright E2E tests (including zero-mock real XLSX & locked-PDF fixture uploads), backup/restore drill, and `scripts/tests`.
+
+### Install or upgrade
+
+- No new database migration or `.env` schema changes compared to `v0.2.1`.
+- Prebuilt multi-arch (`linux/amd64` + `linux/arm64`) images are tagged on GHCR as `:v0.3.0`, `:0.3.0`, and `:latest` for use with `SF_IMAGE_TAG=v0.3.0 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build`.
+- Settings shows `Smart Finance v0.3.0` and the short commit SHA on CI builds.
+
 ## v0.2.1 — Compact Local Harness Hardening & Guardrails
 
 ### Included

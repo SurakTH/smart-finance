@@ -122,16 +122,16 @@ def check_draft(raw, case):
 
 
 class Sandbox:
-    def __init__(self, case):
+    def __init__(self, case, profile='standard'):
         from types import SimpleNamespace
-        from .assistant_tools import all_tools
+        from .assistant_tools import catalog_for_profile
         self.case = case
         self.last_failure = None
         self.read_used = False
         self.semantic_used = False
         self.room = SimpleNamespace(capture_context={})
         names = {'fetch_finance', 'lookup_workspace'} if case in ('balance', 'monthly', 'natural') else {'lookup_workspace', 'prepare_transaction'}
-        self.tools = [t for t in all_tools() if t['function']['name'] in names]
+        self.tools = [t for t in catalog_for_profile(profile, active=(), has_images=(case == 'receipt'), include_uuids=True) if t['function']['name'] in names]
 
     def fetch(self, raw, job):
         from .assistant_data import parse_fetch, remember
@@ -226,8 +226,8 @@ class Sandbox:
         if self.case in ('balance', 'monthly', 'natural'):
             if self.read_used:
                 return content or 'OK'
-            raise TestFailed('no_tool')
-        raise TestFailed('no_tool')
+            raise TestFailed(self.last_failure or 'no_tool')
+        raise TestFailed(self.last_failure or 'no_tool')
 
 
 def evaluate(db, job, p, case, deadline, budget):
@@ -243,7 +243,8 @@ def evaluate(db, job, p, case, deadline, budget):
             headers['Authorization'] = 'Bearer ' + config.cipher().decrypt(encrypted.encode()).decode()
     except Exception:
         raise AIRequestError('key_invalid') from None
-    sandbox = Sandbox(case)
+    from .harness_profile import resolve_profile
+    sandbox = Sandbox(case, profile=resolve_profile(p))
     before = getattr(job, '_assistant_requests', 0)
     with httpx.Client(trust_env=False, follow_redirects=False) as client:
         try:

@@ -32,7 +32,7 @@ class AIRequestError(ValueError):
     def __init__(self,code,http_status=None,field=None):
         self.code=code;self.http_status=http_status;self.field=field;super().__init__(code)
 
-FIELDS=('reasoning_content','reasoning_details','reasoning_effort','tool_call_id','tool_calls','max_completion_tokens','max_tokens','tool_choice','tools','messages','model','stream')
+FIELDS=('reasoning_content','reasoning_details','reasoning_effort','tool_call_id','tool_calls','max_completion_tokens','max_tokens','tool_choice','tools','messages','model','stream_options','stream')
 
 def metadata(error):
     return {**({'http_status':error.http_status} if isinstance(error,AIRequestError) and type(error.http_status) is int else {}),

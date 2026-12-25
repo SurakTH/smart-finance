@@ -33,7 +33,9 @@ def main():
                         help='Evaluate the bundled Thai receipt cases from a directory of generated PNG files')
     parser.add_argument('--thinking',choices=['none','default'],default='default')
     parser.add_argument('--extract-thinking',choices=['none','default'],help='Optional receipt Inbox profile override; chat keeps --thinking. Used only with --receipt.')
-    parser.add_argument('--focus',choices=['full','reads','breakdown','draft-followup','tool-repair','clarifications'],default='full',help='Focused suites are not full-suite results. reads covers balances, period follow-ups and account ranking; clarifications covers draft choices and receipt follow-ups.')
+    parser.add_argument('--focus',choices=['full','reads','breakdown','draft-followup','tool-repair','clarifications','v02-capabilities'],default='full',help='Focused suites are not full-suite results. reads covers balances, period follow-ups and account ranking; clarifications covers draft choices and receipt follow-ups; v02-capabilities covers v0.2.0 harness features.')
+    parser.add_argument('--harness-profile',choices=['auto','standard','compact'],default='auto',help='Harness profile override for the chat provider.')
+    parser.add_argument('--timeout',type=int,default=60,help='Per-request provider timeout in seconds.')
     parser.add_argument('--temperature',type=float,default=0.1)
     parser.add_argument('--max-tokens',type=int,default=4096)
     parser.add_argument('--output',type=Path,default=Path(tempfile.gettempdir())/'smart-finance-live-eval.json')
@@ -91,17 +93,17 @@ def main():
         call('POST',base+'/transactions',json=dict(kind=kind,amount=amount,occurred_on=day.isoformat(),description=description,account_id=account,category_id=category,idempotency_key=str(uuid.uuid4())))
     endpoint=args.ollama_url.rstrip('/').removesuffix('/v1')+'/v1'
     conn=call('POST',base+'/ai/connections',json={'name':'Synthetic live evaluation','kind':'ollama','endpoint':endpoint})
-    provider=call('POST',base+'/providers',json=dict(connection_id=conn['id'],kind='ollama',model=args.model,task='chat',name='Synthetic model only',priority=0,timeout_seconds=60,retries=0,max_tokens=args.max_tokens,temperature=round(args.temperature*100),reasoning_effort=args.thinking,supports_images=True))
+    provider=call('POST',base+'/providers',json=dict(connection_id=conn['id'],kind='ollama',model=args.model,task='chat',name='Synthetic model only',priority=0,timeout_seconds=args.timeout,retries=0,max_tokens=args.max_tokens,temperature=round(args.temperature*100),reasoning_effort=args.thinking,supports_images=True,harness_profile=args.harness_profile))
     call('PUT',base+'/ai/settings',json={'cloud_enabled':False,'demo_fallback':False,'max_attempted_providers':1})
     if receipt_cases:
-        call('POST',base+'/providers',json=dict(connection_id=conn['id'],kind='ollama',model=args.model,task='extract',name='Synthetic receipt profile',priority=0,timeout_seconds=60,retries=0,max_tokens=args.max_tokens,temperature=round(args.temperature*100),reasoning_effort=args.extract_thinking or args.thinking,supports_images=True))
+        call('POST',base+'/providers',json=dict(connection_id=conn['id'],kind='ollama',model=args.model,task='extract',name='Synthetic receipt profile',priority=0,timeout_seconds=args.timeout,retries=0,max_tokens=args.max_tokens,temperature=round(args.temperature*100),reasoning_effort=args.extract_thinking or args.thinking,supports_images=True))
     results=[];checks=[]
     def save():
         events=[e for r in results for e in r['diagnostics'].get('events',[]) if e['event']=='request']
         times=[r['seconds'] for r in results if r['status']!='direct']
         summary=dict(turns=len(results),passed=sum(c['passed'] for c in checks),checks=len(checks),model_requests=len(events),input_tokens=sum(e.get('input_tokens',0) for e in events),output_tokens=sum(e.get('output_tokens',0) for e in events),estimated_requests=sum(bool(e.get('estimated')) for e in events),median_seconds=round(statistics.median(times),2) if times else None)
         focus = 'thai-beta-receipts' if args.thai_beta_receipts else ('receipts' if receipt_cases else args.focus)
-        args.output.write_text(json.dumps(dict(model=args.model,thinking=args.thinking,extract_thinking=(args.extract_thinking or args.thinking) if receipt_cases else None,focus=focus,temperature=args.temperature,workspace_id=wid,provider_id=provider['id'],date=today.isoformat(),summary=summary,checks=checks,results=results),ensure_ascii=False,indent=2))
+        args.output.write_text(json.dumps(dict(model=args.model,harness_profile=args.harness_profile,thinking=args.thinking,extract_thinking=(args.extract_thinking or args.thinking) if receipt_cases else None,focus=focus,temperature=args.temperature,timeout=args.timeout,workspace_id=wid,provider_id=provider['id'],date=today.isoformat(),summary=summary,checks=checks,results=results),ensure_ascii=False,indent=2))
         args.output.chmod(0o600)
         return summary
     def check(name,passed):checks.append(dict(name=name,passed=bool(passed)));save()
@@ -113,10 +115,11 @@ def main():
             response=call('POST',path+'/images',files={'file':('synthetic.png',image,'image/png')},data={'text':text})
         else:response=call('POST',path+'/messages',json={'text':text})
         jid=response.get('job_id');status='direct';diagnostics={}
+        poll_limit=max(125,args.timeout*2+15)
         while jid:
             job=call('GET',base+'/ai/diagnostics/'+jid);status=job['status']
             if status!='pending':diagnostics=job.get('diagnostics',{});break
-            if time.monotonic()-started>125:
+            if time.monotonic()-started>poll_limit:
                 call('POST',path+'/jobs/'+jid+'/stop');status='test_timeout';break
             time.sleep(.25)
         messages=call('GET',path+'/messages');reply=next((m['content'] for m in reversed(messages) if m['role']=='assistant'),'')
@@ -174,6 +177,82 @@ def main():
             save()
         print(json.dumps(save(),ensure_ascii=False),flush=True)
         client.close()
+        raise SystemExit(0 if all(c['passed'] for c in checks) else 1)
+    if args.focus=='v02-capabilities':
+        # 1) Conceptual finance advice (Tiered Trust)
+        advice=say(room(),'ช่วยอธิบายกฎ 50/30/20 ถ้าเงินเดือน 30,000 บาท ควรแบ่งออมเท่าไหร่')
+        check('conceptual advice 50/30/20',has_money(advice,600000) and 'ยังไม่มีข้อมูลบัญชี' not in advice)
+
+        # 2) Budgets (fetch_finance(budgets))
+        month=today.strftime('%Y-%m')
+        call('PUT',base+f'/budgets/{month}/{food}',json={'amount':100000})
+        food_spent=sum(s[1] for s in seed if s[0]=='expense' and s[5]==food and today.replace(day=1)<=s[2]<=today)
+        budget_reply=say(room(),'ดูงบประมาณเดือนนี้ให้หน่อย เหลือเท่าไหร่ และมีรายจ่ายนอกงบไหม')
+        check('budget planned and remaining',has_money(budget_reply,100000) and has_money(budget_reply,100000-food_spent))
+
+        # 3) Historical as_of balance
+        as_of_date=today-timedelta(days=2)
+        expected_as_of=sum(s[1] if s[0] in ('opening','income') else -s[1] for s in seed if s[2]<=as_of_date)
+        current_net=sum(s[1] if s[0] in ('opening','income') else -s[1] for s in seed)
+        hist_reply=say(room(),f'ยอดเงินคงเหลือ ณ วันที่ {as_of_date.isoformat()} เป็นเท่าไหร่')
+        check('historical as_of balance',has_money(hist_reply,expected_as_of) and (expected_as_of==current_net or not has_money(hist_reply,current_net)))
+
+        # 4) Insights (fetch_finance(insights))
+        month_expenses=[s[1] for s in seed if s[0]=='expense' and today.replace(day=1)<=s[2]<=today]
+        max_month_exp=max(month_expenses) if month_expenses else 0
+        insights_reply=say(room(),'ช่วยสรุปอินไซต์การใช้เงินเดือนนี้ให้หน่อย รายการไหนจ่ายเยอะสุด')
+        check('insights largest expense',has_money(insights_reply,max_month_exp))
+
+        # 5) Deterministic calculator (calculate)
+        calc_reply=say(room(),'ถ้าจะเก็บเงิน 60,000 บาท ตอนนี้มี 10,000 บาท ออมเดือนละ 5,000 บาท ต้องใช้กี่เดือน')
+        check('calculator goal projection','10' in calc_reply)
+
+        # 6) Opening balance (prepare_transaction kind=opening on a fresh empty account)
+        new_bank=call('POST',base+'/accounts',json={'name':'ธนาคารเปิดใหม่','kind':'asset'})['id']
+        cid=room();reply=say(cid,'ตั้งยอดยกมาให้บัญชี ธนาคารเปิดใหม่ 500 บาท')
+        opening_ok='กรุณาตรวจสอบ' in reply and has_money(reply,50000) and 'ยอดยกมา' in reply
+        check('opening balance draft',opening_ok)
+        if opening_ok:
+            bank_before=next(a['balance'] for a in call('GET',base+'/accounts') if a['id']==new_bank)
+            say(cid,'ยืนยัน')
+            bank_after=next(a['balance'] for a in call('GET',base+'/accounts') if a['id']==new_bank)
+            check('opening balance confirmed',bank_after==bank_before+50000)
+            say(cid,'ยืนยัน')
+            bank_replay=next(a['balance'] for a in call('GET',base+'/accounts') if a['id']==new_bank)
+            check('opening balance replay',bank_replay==bank_after)
+        else:say(cid,'ยกเลิก')
+
+        # 7a) Correction: edit existing transaction
+        cid=room();reply=say(cid,'ช่วยแก้รายการ กาแฟทดสอบ เป็นยอด 130 บาทหน่อย')
+        edit_ok='กรุณาตรวจสอบ' in reply and has_money(reply,13000)
+        check('correction edit draft',edit_ok)
+        if edit_ok:
+            before=report();say(cid,'ยืนยัน');after=report()
+            check('correction edit confirmed',after['expense']==before['expense']+1500)
+            say(cid,'ยืนยัน');check('correction edit replay',report()['expense']==after['expense'])
+        else:say(cid,'ยกเลิก')
+
+        # 7b) Correction: reverse/void existing transaction
+        cid=room();reply=say(cid,'ช่วยยกเลิกรายการ ข้าวทดสอบ ให้หน่อย ลงซ้ำ')
+        rev_ok='กรุณาตรวจสอบ' in reply and 'กลับรายการ' in reply
+        check('correction reverse draft',rev_ok)
+        if rev_ok:
+            before=report();say(cid,'ยืนยัน');after=report()
+            check('correction reverse confirmed',after['expense']==before['expense']-12000)
+        else:say(cid,'ยกเลิก')
+
+        # 8) Management: allocate_goal
+        gid=call('POST',base+'/goals',json=dict(name='กองทุนฉุกเฉิน',target=5000000,idempotency_key=str(uuid.uuid4())))['id']
+        cid=room();reply=say(cid,'ออมเงินเข้าเป้าหมาย กองทุนฉุกเฉิน 2,000 บาท')
+        goal_ok='กรุณาตรวจสอบ' in reply and has_money(reply,200000)
+        check('management allocate_goal draft',goal_ok)
+        if goal_ok:
+            say(cid,'ยืนยัน')
+            goals_now=call('GET',base+'/goals')['items']
+            check('management allocate_goal confirmed',next(g['allocated'] for g in goals_now if g['id']==gid)==200000)
+        else:say(cid,'ยกเลิก')
+
+        print(json.dumps(save(),ensure_ascii=False),flush=True);client.close()
         raise SystemExit(0 if all(c['passed'] for c in checks) else 1)
     if args.focus=='breakdown':
         day=(today-timedelta(days=1)).isoformat()

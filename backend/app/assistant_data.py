@@ -138,6 +138,13 @@ class BalanceFilterConflict(ValueError):
         self.issues = [dict(field=field, code='unsupported_filter') for field in fields]
 
 
+class FetchArgumentError(ValueError):
+    """Structured fetch_finance argument error with field-level issues."""
+    def __init__(self, message, issues):
+        super().__init__(message)
+        self.issues = issues
+
+
 def parse_fetch(raw, text=None, check_scope=True):
     try:
         value = Fetch.model_validate_json(raw)
@@ -332,23 +339,37 @@ def read(db, room, job, raw):
             start, end = bounds(default_win)
 
     analysis_cfg = {}
+    if value.resource != 'analytics' and (value.group_by or value.bucket or value.compare_period or value.operation != 'summary'):
+        bad_fields = [k for k in ('group_by', 'bucket', 'compare_period') if getattr(value, k) is not None]
+        if value.operation != 'summary':
+            bad_fields.append('operation')
+        raise FetchArgumentError(
+            'Use resource="analytics" with operation="ranking"/"trend"/"compare" for group_by/bucket/compare_period.',
+            [dict(field='resource', code='invalid'), *[dict(field=f, code='unsupported_filter') for f in bad_fields]],
+        )
     if value.resource == 'analytics':
         metric = metric or (cat_objs[0].kind if len(cat_objs) == 1 else 'expense')
-        if value.operation == 'compare':
+        effective_op = value.operation
+        if effective_op == 'summary':
+            if value.group_by and not value.bucket and not value.compare_period:
+                effective_op = 'ranking'
+            elif value.bucket and not value.group_by and not value.compare_period:
+                effective_op = 'trend'
+        if effective_op == 'compare':
             if not value.compare_period:
                 raise NeedInfo('period')
             c_start, c_end = bounds(value.compare_period)
             analysis_cfg = dict(operation='compare', compare_start=str(c_start), compare_end=str(c_end))
         else:
             if value.compare_period:
-                raise ValueError('unexpected compare_period')
-            if value.bucket and value.operation != 'trend':
-                raise ValueError('bucket only valid for trend')
-            if value.group_by and value.operation != 'ranking':
-                raise ValueError('group_by only valid for ranking')
+                raise FetchArgumentError('compare_period requires operation="compare".', [dict(field='compare_period', code='unsupported_filter')])
+            if value.bucket and effective_op != 'trend':
+                raise FetchArgumentError('bucket is only valid with operation="trend".', [dict(field='bucket', code='unsupported_filter')])
+            if value.group_by and effective_op != 'ranking':
+                raise FetchArgumentError('group_by is only valid with operation="ranking".', [dict(field='group_by', code='unsupported_filter')])
             analysis_cfg = {
                 k: v for k, v in dict(
-                    operation=value.operation, bucket=value.bucket, group_by=value.group_by, order=value.order, limit=value.limit
+                    operation=effective_op, bucket=value.bucket, group_by=value.group_by, order=value.order, limit=value.limit
                 ).items() if v is not None
             }
 
@@ -686,7 +707,25 @@ def read(db, room, job, raw):
     refs = {str((r['type'], r.get('filters', {}), r.get('label', ''))): r for r in [*previous_refs, *getattr(job, '_finance_refs', [])]}
     job._finance_refs = list(refs.values())[-24:]
 
-    evidence = dict(facts=facts, scope=scope_text, fallback=fallback_text, purpose=value.purpose)
+    def _collect_verified_numbers(payload_dict):
+        found = set()
+        def visit(obj):
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    if k.endswith('_satang') and isinstance(v, int) and not isinstance(v, bool):
+                        found.add(str((Decimal(v) / Decimal('100')).quantize(Decimal('0.01'))))
+                    elif isinstance(v, (dict, list)):
+                        visit(v)
+                    elif k in ('amount', 'spent', 'planned', 'remaining') and isinstance(v, int) and not isinstance(v, bool):
+                        found.add(str((Decimal(v) / Decimal('100')).quantize(Decimal('0.01'))))
+            elif isinstance(obj, list):
+                for item in obj:
+                    visit(item)
+        visit(payload_dict)
+        return sorted(found)
+
+    verified_numbers = _collect_verified_numbers(extra_payload)
+    evidence = dict(facts=facts, scope=scope_text, fallback=fallback_text, purpose=value.purpose, verified_numbers=verified_numbers)
     remember(job, evidence)
     result = dict(
         source='ledger_backend',
@@ -730,12 +769,58 @@ def quantity(key):
     )
 
 
-def natural(job, text):
-    """Tiered Trust prose gate: allow natural accounting commentary, derived math, and ratios.
+_CURRENCY_RE = re.compile(
+    r'(?:฿\s*([-+]?[0-9][0-9,]*(?:\.[0-9]{1,2})?))|(?:([-+]?[0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*(?:บาท|THB\b))',
+    re.I,
+)
 
-    Hard-blocks only safety/integrity violations: actor mismatch, false write/execution
-    claims, phantom confirmation reviews, untrusted external URLs, or empty/oversized output.
-    Verified ledger evidence cards are attached automatically via job._finance_refs.
+
+def _to_dec(raw):
+    try:
+        return Decimal(str(raw).replace(',', '')).quantize(Decimal('0.01'))
+    except Exception:
+        return None
+
+
+def _allowed_baht_values(job, data):
+    allowed = set()
+    def add_val(v):
+        d = _to_dec(v)
+        if d is not None:
+            allowed.add(d)
+            allowed.add(abs(d))
+    for ds in data.get('datasets', []):
+        for key, val in ds.get('facts', {}).items():
+            if isinstance(val, str):
+                text = val.translate(DIGITS)
+                for m in NUMBER.finditer(text):
+                    add_val(m.group(0))
+                    if key.endswith('_satang'):
+                        d = _to_dec(m.group(0))
+                        if d is not None:
+                            add_val(d / Decimal('100'))
+            elif isinstance(val, (int, float)) and not isinstance(val, bool):
+                if key.endswith('_satang'):
+                    add_val(Decimal(str(val)) / Decimal('100'))
+                else:
+                    add_val(val)
+        for v in ds.get('verified_numbers', []):
+            add_val(v)
+    for v in getattr(job, '_calc_values', ()):
+        add_val(v)
+    user_text = (getattr(job, 'payload', None) or {}).get('text', '').translate(DIGITS)
+    for m in NUMBER.finditer(user_text):
+        add_val(m.group(0))
+    return allowed
+
+
+def natural(job, text, strict_numbers=False):
+    """Profile-aware Tiered Trust prose gate.
+
+    - Standard mode (strict_numbers=False): allow natural commentary, derived math, and ratios;
+      hard-block actor mismatch, false write claims, phantom reviews, and external URLs.
+    - Compact mode (strict_numbers=True): additionally verify explicit THB/baht figures in prose
+      against SQL facts, verified payload numbers, calculate outputs, and current user numbers.
     """
     data = getattr(job, '_direct_evidence', None)
     if not data or data['actor'] != identity(job):
@@ -751,6 +836,14 @@ def natural(job, text):
         latest = data['datasets'][-1]['facts']
         available = {**latest, **facts}
         value = re.sub(r'\{\{([a-z][a-z0-9_]*)\}\}', lambda m: str(available[m[1]]) if m[1] in available else m[0], value)
+    if strict_numbers:
+        allowed = _allowed_baht_values(job, data)
+        norm = value.translate(DIGITS)
+        for match in _CURRENCY_RE.finditer(norm):
+            raw_num = match.group(1) or match.group(2)
+            dec = _to_dec(raw_num)
+            if dec is None or (dec not in allowed and abs(dec) not in allowed):
+                raise ValueError('unverified_amount')
     answering = [d for d in data['datasets'] if d.get('purpose', 'answer') == 'answer']
     latest_scope = answering[-1].get('scope', '') if answering else ''
     if latest_scope and (' ถึง ' in latest_scope or 'ค้นคำ ' in latest_scope) and latest_scope not in value:

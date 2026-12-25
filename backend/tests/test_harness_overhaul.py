@@ -429,3 +429,277 @@ def test_telegram_inline_keyboard_delivery_and_callback_confirm(channel):
         reply = resolve_callback(db, tid, 'cb-id-1', confirm_cb)
     assert 'บันทึกรายการเรียบร้อย' in reply
     assert len(c.get(b + '/transactions').json()) == 1
+
+
+# ---------------------------------------------------------------------------
+# 7. Harness Hardening & Small-Model Fixes (Phase 2 Regression Tests)
+# ---------------------------------------------------------------------------
+
+def test_stream_options_error_field_and_runtime_retry():
+    from app.ai_errors import ensure_response
+    resp = httpx.Response(
+        400,
+        json={'error': {'message': 'Unknown parameter: stream_options', 'param': 'stream_options'}},
+    )
+    with pytest.raises(ai.AIRequestError if hasattr(ai, 'AIRequestError') else Exception) as exc:
+        ensure_response(resp)
+    assert exc.value.field == 'stream_options'
+
+
+def test_compact_vs_standard_instruction_and_draft_hints(actor):
+    from app.assistant_context import instruction
+    c, w, u = actor
+    with SessionLocal() as db:
+        compact_prompt = instruction(db, w, profile='compact')
+        standard_prompt = instruction(db, w, profile='standard')
+    assert 'Sequential Tool Calls' in compact_prompt
+    assert 'load_toolkit' in compact_prompt
+    assert 'description' in compact_prompt
+    assert 'do not batch parallel calls' in compact_prompt
+    assert 'Parallel & Efficient Reads' in standard_prompt
+    tools = catalog_for_profile('compact', set(), has_images=False)
+    pt = next(t for t in tools if t['function']['name'] == 'prepare_transaction')
+    assert 'description' in pt['function']['parameters']['properties']['description']
+
+
+def test_sse_null_type_thought_stripping_and_allow_unknown_tools():
+    from app.assistant_response import completion, read_stream, visible, visible_stream_prefix
+    assert visible('<thought>hidden</thought>คำตอบจริง') == 'คำตอบจริง'
+    assert visible('<|thought|>secret<|thought|>ตอบ') == 'ตอบ'
+    assert visible_stream_prefix('สวัสดี <thought>กำลังคิด') == 'สวัสดี '
+    assert visible_stream_prefix('สวัสดี <|thought|>กำลังคิด') == 'สวัสดี '
+    frames = [
+        {'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'c1', 'type': None, 'function': {'name': 'fetch_finance', 'arguments': '{"resource":'}}]}}]},
+        {'choices': [{'delta': {'tool_calls': [{'index': 0, 'type': '', 'function': {'name': '', 'arguments': '"balances"}'}}]}, 'finish_reason': 'tool_calls'}]},
+    ]
+    sse_resp = httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=''.join('data: ' + json.dumps(f) + '\n\n' for f in frames) + 'data: [DONE]\n\n')
+    parsed = read_stream(sse_resp, SimpleNamespace(payload={}))
+    assert parsed.tool_name == 'fetch_finance' and json.loads(parsed.draft) == {'resource': 'balances'}
+    unknown = {'tool_calls': [{'id': 'u1', 'type': 'function', 'function': {'name': 'totally_unknown_tool', 'arguments': '{}'}}]}
+    with pytest.raises(ValueError):
+        completion(unknown)
+    allowed = completion(unknown, allow_unknown_tools=True)
+    assert allowed.tool_name == 'totally_unknown_tool'
+
+
+def test_named_references_accepts_scoped_uuid_and_rejects_foreign_uuid(assistant):
+    from app.chat_dialogue import named_references
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    other_ws = c.post('/workspaces', json={'name': 'Foreign WS'}).json()['id']
+    foreign_wallet = next(a['id'] for a in c.get(f'/workspaces/{other_ws}/accounts').json() if a['kind'] == 'asset')
+    with SessionLocal() as db:
+        room = db.get(Conversation, cid)
+        resolved = json.loads(named_references(db, room, json.dumps({'intent': 'create', 'kind': 'expense', 'account': wallet, 'category': cat})))
+        assert resolved['account_id'] == wallet and resolved['category_id'] == cat
+        with pytest.raises(ValueError):
+            named_references(db, room, json.dumps({'intent': 'create', 'kind': 'expense', 'account': foreign_wallet}))
+        with pytest.raises(ValueError):
+            named_references(db, room, json.dumps({'intent': 'create', 'kind': 'expense', 'account': cat}))
+
+
+def test_strict_numbers_compact_vs_standard_and_group_by_normalization(assistant):
+    from app.assistant_data import natural, FetchArgumentError
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    post(12000, 'กาแฟ')
+    with SessionLocal.begin() as db:
+        room = db.get(Conversation, cid)
+        job = SimpleNamespace(workspace_id=w, user_id=u.id, payload={'conversation_id': cid, 'text': 'สรุปรายจ่าย'})
+        res = fetch_read(db, room, job, json.dumps({'resource': 'analytics', 'group_by': 'account'}))
+        assert res['resource'] == 'analytics' and res['ranking'][0]['amount_satang'] == 12000
+        with pytest.raises(FetchArgumentError) as exc:
+            fetch_read(db, room, job, json.dumps({'resource': 'summary', 'group_by': 'account'}))
+        assert any(i['field'] == 'resource' for i in exc.value.issues)
+        # Compact strict_numbers blocks satang-confused / hallucinated THB amounts
+        with pytest.raises(ValueError, match='unverified_amount'):
+            natural(job, 'ยอดใช้จ่ายของคุณคือ 12,000.00 บาทค่ะ', strict_numbers=True)
+        # Accepts verified amount and calculate outputs
+        assert '120.00' in natural(job, 'ยอดใช้จ่ายคือ 120.00 บาทค่ะ', strict_numbers=True)
+        job._calc_values = ['40.00']
+        assert '40.00' in natural(job, 'ยอดใช้จ่าย 120 บาท เฉลี่ย 40.00 บาทค่ะ', strict_numbers=True)
+        # Standard mode keeps relaxed Tiered Trust
+        assert '999.00' in natural(job, 'ยอดสมมติเปรียบเทียบ 999.00 บาทค่ะ', strict_numbers=False)
+
+
+def test_runtime_resets_structured_after_repair_and_guides_unloaded_toolkit(assistant):
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    state['responses'] = [
+        tool('prepare_management_plan', {'operations': []}),
+        {'content': 'กำลังโหลดเครื่องมือจัดการให้ค่ะ'},
+    ]
+    # First call fails with toolkit_not_loaded (repairable, not crash)
+    reply = send('ช่วยจัดการเป้าหมายให้หน่อย')
+    assert len(state['calls']) >= 2
+    first_tool_msg = next(json.loads(m['content']) for m in state['calls'][1]['messages'] if m['role'] == 'tool')
+    assert first_tool_msg['error'] == 'toolkit_not_loaded'
+    assert 'load_toolkit' in first_tool_msg['message']
+
+
+def test_ai_sandbox_uses_inlined_production_catalog():
+    from app.ai_sandbox import Sandbox
+    for case in ('balance', 'monthly', 'transaction', 'receipt'):
+        tools = Sandbox(case, profile='compact').tools
+        encoded = json.dumps(tools)
+        assert '$ref' not in encoded and '$defs' not in encoded
+
+
+# ---------------------------------------------------------------------------
+# 8. Round 2 Normalization & Context-Aware Partial Draft Tests
+# ---------------------------------------------------------------------------
+
+def test_normalize_batch_inherits_shared_defaults_and_rejects_conflicts(assistant):
+    from app.assistant_tools import validate_draft
+    from app.chat_dialogue import resolve
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    with SessionLocal.begin() as db:
+        room = db.get(Conversation, cid)
+        shared_batch = json.dumps({
+            'intent': 'create',
+            'kind': 'expense',
+            'account_id': wallet,
+            'category_id': cat,
+            'occurred_on': today().isoformat(),
+            'transactions': [
+                {'description': 'ข้าว', 'amount': 5500},
+                {'description': 'น้ำ', 'amount': 2000},
+            ],
+        })
+        assert validate_draft(db, room, 'prepare_transaction', shared_batch) is None
+        reply = resolve(db, room, u.id, shared_batch)
+        assert '2 รายการ' in reply and '฿55.00' in reply and '฿20.00' in reply
+
+        # Root amount/description mixed with batch MUST still fail closed!
+        mixed_amount = json.dumps({
+            'intent': 'create',
+            'amount': 7500,
+            'transactions': [
+                {'kind': 'expense', 'description': 'ข้าว', 'amount': 5500},
+                {'kind': 'expense', 'description': 'น้ำ', 'amount': 2000},
+            ],
+        })
+        err1 = validate_draft(db, room, 'prepare_transaction', mixed_amount)
+        assert err1 and err1['issues'][0]['field'] == 'transactions'
+
+        # Conflicting shared field between root and item MUST still fail closed!
+        conflict = json.dumps({
+            'intent': 'create',
+            'kind': 'expense',
+            'transactions': [
+                {'kind': 'income', 'description': 'ข้าว', 'amount': 5500},
+                {'kind': 'expense', 'description': 'น้ำ', 'amount': 2000},
+            ],
+        })
+        err2 = validate_draft(db, room, 'prepare_transaction', conflict)
+        assert err2 and err2['issues'][0]['field'] == 'transactions'
+    assert c.get(b + '/transaction-report').json()['total'] == 0
+
+
+def test_single_item_merges_duplicate_root_fields_and_rejects_conflicts(assistant):
+    from app.assistant_tools import validate_draft
+    from app.chat_dialogue import resolve
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    with SessionLocal.begin() as db:
+        room = db.get(Conversation, cid)
+        dup_single = json.dumps({
+            'intent': 'create',
+            'kind': 'expense',
+            'description': 'กาแฟ',
+            'amount': 8000,
+            'account_id': wallet,
+            'category_id': cat,
+            'transactions': [
+                {'kind': 'expense', 'description': 'กาแฟ', 'amount': 8000, 'account_id': wallet, 'category_id': cat},
+            ],
+        })
+        assert validate_draft(db, room, 'prepare_transaction', dup_single) is None
+        reply = resolve(db, room, u.id, dup_single)
+        assert 'กรุณาตรวจสอบ' in reply and '฿80.00' in reply
+
+        conflict = json.dumps({
+            'intent': 'create',
+            'amount': 8000,
+            'transactions': [
+                {'kind': 'expense', 'description': 'กาแฟ', 'amount': 9000, 'account_id': wallet, 'category_id': cat},
+            ],
+        })
+        err = validate_draft(db, room, 'prepare_transaction', conflict)
+        assert err and err['issues'][0]['field'] == 'transactions'
+    assert c.get(b + '/transaction-report').json()['total'] == 0
+
+
+def test_promises_partial_draft_context_aware():
+    from app.assistant_contract import promises_partial_draft
+    assert promises_partial_draft('รบกวนขอรายละเอียดเพิ่มเติม:\n1. จำนวนเงิน\n2. บัญชี\n3. หมวดหมู่', 'กินข้าวเมื่อกี้ ช่วยจดหน่อย') is True
+    assert promises_partial_draft('รบกวนขอรายละเอียดเพิ่มเติม: จำนวนเงิน และบัญชี', 'เดือนนี้ใช้ไปเท่าไหร่') is False
+    assert promises_partial_draft('กฎ 50/30/20 แบ่งจำนวนเงินเป็น 3 ส่วน', 'อธิบายกฎ 50/30/20 หน่อย') is False
+
+
+# ---------------------------------------------------------------------------
+# 9. Round 3 Fixes: State-Trap Prevention, Missing Description & Receipt Retry
+# ---------------------------------------------------------------------------
+
+def test_incompatible_other_account_blocked_and_no_followup_trap(assistant):
+    from app.assistant_tools import validate_draft
+    from app.chat_dialogue import resolve
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    with SessionLocal.begin() as db:
+        room = db.get(Conversation, cid)
+        bad_exp = json.dumps({'intent': 'create', 'kind': 'expense', 'description': 'ข้าว', 'amount': 5000, 'account_id': wallet, 'category_id': cat, 'other_account_id': wallet})
+        err1 = validate_draft(db, room, 'prepare_transaction', bad_exp)
+        assert err1 and err1['issues'][0]['field'] == 'other_account_id'
+        bad_trf = json.dumps({'intent': 'create', 'kind': 'transfer', 'description': 'โอน', 'amount': 5000, 'account_id': wallet, 'category_id': cat})
+        err2 = validate_draft(db, room, 'prepare_transaction', bad_trf)
+        assert err2 and err2['issues'][0]['field'] == 'category_id'
+        # Direct resolve() clears stale other_account_id so follow-up never loops
+        msg = resolve(db, room, u.id, bad_exp)
+        assert 'รายรับรายจ่ายใช้หมวดหมู่' in msg
+        assert 'other_account_id' not in room.capture_context['ai_followup']['draft']
+        follow = json.dumps({'intent': 'create', 'continue_draft': True, 'category_id': cat})
+        reply = resolve(db, room, u.id, follow)
+        assert 'กรุณาตรวจสอบ' in reply and '฿50.00' in reply
+    assert c.get(b + '/transaction-report').json()['total'] == 0
+
+
+def test_compact_missing_description_rechecked_once(assistant):
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    state['responses'] = [
+        tool('prepare_transaction', {'intent': 'create', 'continue_draft': False, 'kind': 'expense', 'amount': 8000, 'account_id': wallet, 'category_id': cat}),
+        tool('prepare_transaction', {'intent': 'create', 'continue_draft': False, 'kind': 'expense', 'description': 'กาแฟ', 'amount': 8000, 'account_id': wallet, 'category_id': cat}),
+    ]
+    reply = send('เมื่อกี้ซื้อกาแฟ 80 บาท จ่ายเงินสด ช่วยจดให้หน่อย')
+    assert 'กรุณาตรวจสอบ' in reply['content'] and 'กาแฟ' in reply['content'] and '฿80.00' in reply['content']
+    tool_msg = json.loads(state['calls'][1]['messages'][-1]['content'])
+    assert tool_msg['error'] == 'check_missing_description'
+    assert tool_msg['issues'] == [{'field': 'description', 'code': 'missing'}]
+
+
+def test_receipt_retry_never_downgrades_valid_partial_reading(actor, monkeypatch):
+    import time
+    from app import receipt_reader
+    from test_receipt_reader import image
+    c, w, u = actor
+    responses = [
+        json.dumps(dict(currency='THB', paid_amount=None, paid_label='จำนวนเงินที่ชำระ', gross_amount=None, subsidy_or_discount=None, fee=None, date_text='๑๘ พ.ย. ๖๙', merchant='ร้านอาหาร', kind='expense', is_receipt=True)),
+        json.dumps(dict(currency='unknown', paid_amount=None, paid_label=None, gross_amount=None, subsidy_or_discount=None, fee=None, date_text=None, merchant=None, kind='unknown', is_receipt=False)),
+    ]
+    real = httpx.Client
+    def handler(req):
+        return httpx.Response(200, json={'choices': [{'message': {'content': responses.pop(0)}}]})
+    with SessionLocal.begin() as db:
+        p = Provider(workspace_id=w, kind='ollama', model='gemma4:e4b', task='extract', supports_images=True, retries=0)
+        db.add(p)
+        db.flush()
+        pid = p.id
+    # Run receipt_reader.read in a separate read session after committing Provider so
+    # PostgreSQL ai_usage.tracked_stream()'s independent billing lock on workspaces never self-deadlocks.
+    with SessionLocal() as db:
+        p = db.get(Provider, pid)
+        job = SimpleNamespace(workspace_id=w, user_id=u.id, task='extract', payload={})
+        img_obj = SimpleNamespace(id='att-1', data=image()[1])
+        with real(transport=httpx.MockTransport(handler)) as client:
+            res = receipt_reader.read(db, job, p, client, 'http://ollama.local/v1', {}, {}, img_obj, time.monotonic() + 60)
+    assert res['document']['is_receipt'] is True
+    assert res['document']['occurred_on'] == '2026-11-18'
+    assert res['document']['paid_satang'] is None
+
+
+

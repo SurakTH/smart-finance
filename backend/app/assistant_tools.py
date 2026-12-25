@@ -99,10 +99,17 @@ def draft_schema():
         props.pop('reply', None)
         if 'intent' in props:
             props['intent'] = {'type': 'string', 'enum': ['create']}
+        if 'description' in props:
+            props['description']['description'] = 'Required concise Thai description of the item/purpose (e.g. "กาแฟ", "ค่าซักรีด", "ยอดยกมาธนาคาร"); no newlines.'
         if 'amount' in props:
             props['amount']['description'] = 'Integer SATANG: 60 baht=6000. Omit only if unknown. Separate prices => transactions array.'
+        if 'account' in props:
+            props['account']['description'] = 'Exact wallet name from workspace_reference_names (NOT UUID).'
         if 'transactions' in props:
             props['transactions']['description'] = 'Separate purchases (up to 10): [{description,amount,...}]. Omit root single-item fields.'
+            item_props = props['transactions'].get('items', {}).get('properties', {})
+            if 'kind' in item_props:
+                item_props['kind']['description'] = 'Required per item: expense, income, transfer, card_payment, or opening.'
         if 'category' in props:
             props['category']['description'] = 'Existing category name. Omit when category_choice=ask or kind=opening/transfer/card_payment.'
         if 'continue_draft' in props:
@@ -218,7 +225,7 @@ def validate_draft(db, room, name, raw):
         return dict(error='invalid_arguments', issues=issues(error), message='แก้ช่องที่ระบุตาม schema แล้วส่งร่างใหม่ จำนวนเป็นจำนวนเต็มสตางค์ ไม่ต้องให้ผู้ใช้กรอก JSON')
     values = []
     if name == 'prepare_transaction':
-        from .chat_dialogue import single_item
+        from .chat_dialogue import single_item, normalize_batch
         data = single_item(data)
         if data.continue_draft:
             from .chat_dialogue import continuing
@@ -226,9 +233,17 @@ def validate_draft(db, room, name, raw):
                 data = continuing(db, room, room.user_id, data)
             except ValueError:
                 return dict(error='invalid_continuation', issues=[dict(field='continue_draft', code='invalid')], message='No unconfirmed draft exists in this room. Set continue_draft=false for a new entry, or use prepare_correction for a saved entry.')
+        data = normalize_batch(data)
         if data.transactions is not None and (data.intent != 'create' or any(getattr(data, k) is not None for k in ('kind', 'description', 'amount', 'account_id', 'category_id', 'other_account_id', 'occurred_on'))):
             return dict(error='invalid_arguments', issues=[dict(field='transactions', code='invalid')], message='A transactions array is supplied. Keep separate items/prices and remove root single-item fields.')
         values = data.transactions if data.transactions is not None else [data]
+        for item in values:
+            if item.kind in ('income', 'expense') and (item.other_account_id is not None or item.other_account is not None):
+                bad_field = 'other_account_id' if item.other_account_id is not None else 'other_account'
+                return dict(error='invalid_arguments', issues=[dict(field=bad_field, code='invalid')], message='income/expense uses category, not other_account. Omit other_account/other_account_id and resubmit.')
+            if item.kind in ('transfer', 'card_payment') and (item.category_id is not None or item.category is not None):
+                bad_field = 'category_id' if item.category_id is not None else 'category'
+                return dict(error='invalid_arguments', issues=[dict(field=bad_field, code='invalid')], message='transfer/card_payment uses other_account, not category. Omit category/category_id and resubmit.')
         source = str(data.attachment_id) if data.attachment_id else None
         sources = {str(item.attachment_id) for item in [data, *values] if item.attachment_id}
         if sources:

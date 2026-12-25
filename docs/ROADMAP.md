@@ -1,11 +1,13 @@
 # ลำดับส่งมอบ Smart Finance
 
-## สถานะรุ่นปัจจุบัน
+## สถานะรุ่นปัจจุบัน (`v0.2.1`)
 
-- ระบบบัญชี, CSV import, งบ, เป้าหมาย, รายการประจำ, ผู้ใช้และ workspace, Web Chat, Telegram และ AI Inbox พร้อมใช้งานตามขอบเขตใน [คู่มือ](README.md)
+- ระบบบัญชี double-entry, CSV import, งบ, เป้าหมาย, รายการประจำ, ผู้ใช้และ workspace, **2FA/TOTP + recovery codes + remote session revocation**, email verification/recovery (SMTP แบบเลือกเปิด), **Web Chat (`ChatDraftCard` + quick-reply chips + live streaming)**, **Telegram (inline confirmation/clarification keyboards)** และ AI Inbox พร้อมใช้งานตามขอบเขตใน [คู่มือ](README.md)
+- **v0.2.0 Hybrid AI Harness Overhaul**: รองรับ `harness_profile` (`auto | standard | compact`), parallel read tools + KV-cache-safe prefix (`standard`), non-duplicated JSON-schema fallback (`compact`), 7 ความสามารถบัญชีใหม่ (`as_of`, `insights`, `calculate`, `reverse`/cross-kind edits, `allocate_goal`/`edit_recurring`, `opening`, AI Inbox actions, CSV reconciliation), Redis `BLPOP` wakeup และ room/job-level advisory locks พร้อม atomic commit fence
+- **v0.2.1 Compact Local Harness Hardening**: Profile-Aware Tiered Trust (`strict_numbers` ใน `compact`), `draft_schema()` hints, `single_item` / `normalize_batch` แบบไม่ขัดแย้ง, context-aware `promises_partial_draft`, `check_missing_description`, state-trap prevention, non-downgrading `receipt_reader` retry, fallback prompt sync, `ai_sandbox` production catalog, และซิงค์เอกสารทั้งชุด พร้อมผลทดสอบจริงบน `gemma4:e4b`, `Qwen3.5-9B-Uncensored-Aggressive`, และ `gemma4:26b` ดู [SMALL_MODELS.md](SMALL_MODELS.md)
 - Shared AI connections เปิดใช้งานแล้ว เชื่อมหลายโมเดลและหลายงานจาก URL/คีย์ชุดเดียว เก็บผล probe ใน session ของหน้าเว็บ ดู [ศูนย์ตั้งค่า AI](AI_SETTINGS_HUB.md)
-- CI ทดสอบ backend และ browser พร้อม backup/restore แล้วเผยแพร่ AMD64/ARM64 และ deploy ไป Ubuntu ที่ตั้งค่าไว้ ดู [ผลรอบ #63](VERIFICATION.md#github-actions-รอบ-63)
-- งานต่อที่ยังเปิดอยู่ ได้แก่ 2FA/การจัดการอุปกรณ์ ประวัติ probe แบบถาวร และการวัดความแม่นยำของโมเดลด้วยกรณีจริงที่หลากหลาย
+- CI ทดสอบ backend และ browser พร้อม backup/restore และเผยแพร่ multi-arch AMD64/ARM64 GHCR images (`:v0.2.1`, `:0.2.1`, `:latest`)
+- งานต่อที่ยังเปิดอยู่ ได้แก่ ประวัติ AI probe แบบถาวร, Inline Quick-Edit บน `ChatDraftCard` (แก้ยอด/บัญชี/หมวด/วันที่ และลบรายการย่อยใน batch โดยไม่ต้องรอ AI), และนำเข้า statement แบบ XLSX/PDF
 
 ## บันทึกส่งมอบย้อนหลัง
 

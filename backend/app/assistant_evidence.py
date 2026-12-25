@@ -57,7 +57,7 @@ def grounded(db, room, job, task, cache):
     return '\n'.join(lines) if len(lines) > 1 else 'ไม่พบรายการในขอบเขตที่ค้นค่ะ'
 
 
-def finish(db, room, job, task, answer, cache):
+def finish(db, room, job, task, answer, cache, strict_numbers=False):
     from .semantic_assistant import general_reply
     if task.kind == 'mutation':
         if success_claim(answer):
@@ -66,7 +66,7 @@ def finish(db, room, job, task, answer, cache):
     if cache or getattr(job, '_direct_evidence', None):
         from .assistant_data import natural
         try:
-            return natural(job, answer)
+            return natural(job, answer, strict_numbers=strict_numbers)
         except Exception:
             return grounded(db, room, job, task, cache)
     return general_reply(answer, job.payload.get('text', ''))

@@ -54,6 +54,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
 
     receipt_planned = False
     capture_checked = False
+    description_checked = False
     repair_base = None
     reference_ids = caps.static_full_catalog
     repaired = False
@@ -82,8 +83,15 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
     merged_batches = {}
     require_tool = False
     structured = False
+    native_failed = False
     repair_batch = False
     include_usage_supported = True
+    TOOLKIT_BY_TOOL = {
+        'prepare_management_plan': 'management',
+        'prepare_correction': 'corrections',
+        'prepare_inbox_action': 'inbox',
+        'reconcile_statement': 'statement',
+    }
 
     def active_tools():
         if static_tools is not None:
@@ -127,7 +135,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
         if sandbox:
             return AssistantReply(sandbox.finish(answer.content, getattr(job, '_read_cache', {})))
         if getattr(job, '_direct_evidence', None) or getattr(job, '_read_cache', None):
-            return AssistantReply(evidence.finish(db, room, job, task, answer.content, getattr(job, '_read_cache', {})))
+            return AssistantReply(evidence.finish(db, room, job, task, answer.content, getattr(job, '_read_cache', {}), strict_numbers=(caps.name == 'compact')))
         return AssistantReply(general_reply(answer.content, job.payload.get('text', '')))
 
     def finish():
@@ -140,7 +148,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
         return AssistantReply(sandbox.finish('', cache) if sandbox else evidence.grounded(db, room, job, task, cache))
 
     def request(final=False):
-        nonlocal structured, include_usage_supported
+        nonlocal structured, native_failed, include_usage_supported
         check_stop(job, True)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -184,14 +192,14 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
             ) as response:
                 ensure_response(response)
                 if 'text/event-stream' in response.headers.get('content-type', ''):
-                    answer = read_stream(response, job, deadline=deadline)
+                    answer = read_stream(response, job, deadline=deadline, allow_unknown_tools=True)
                 else:
                     raw = b''
                     for chunk in response.iter_bytes():
                         raw += chunk
                         if len(raw) > MAX_RESPONSE_BYTES:
                             raise ValueError('Response too large')
-                    answer = completion_choice(json.loads(raw)['choices'][0])
+                    answer = completion_choice(json.loads(raw)['choices'][0], allow_unknown_tools=True)
         except AIRequestError as error:
             if include_usage_supported and 'stream_options' in body and error.http_status in (400, 422) and error.field == 'stream_options':
                 include_usage_supported = False
@@ -201,6 +209,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                 and (error.http_status == 500 or error.code == 'invalid_response')
                 and not getattr(job, '_direct_evidence', None) and not getattr(job, '_read_cache', None)
             ):
+                native_failed = True
                 structured = True
                 record(job, 'fallback', provider_id=p.id, status='limited', error=error.code)
                 return request(final)
@@ -213,6 +222,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                 caps.json_schema_fallback and not final and not structured and not sandbox
                 and not getattr(job, '_direct_evidence', None) and not getattr(job, '_read_cache', None)
             ):
+                native_failed = True
                 structured = True
                 record(job, 'fallback', provider_id=p.id, status='limited', error='invalid_response')
                 return request(final)
@@ -292,7 +302,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
 
         # --- PROSE FINALIZATION & TIERED TRUST GUARDRAILS ---
         if not answer.tool_name:
-            partial_promise = not sandbox and promises_partial_draft(answer.content)
+            partial_promise = not sandbox and promises_partial_draft(answer.content, job.payload.get('text', ''))
             if claims_review(answer.content) or partial_promise:
                 if repaired:
                     return AssistantReply(UNPREPARED)
@@ -335,18 +345,24 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
             if getattr(job, '_direct_evidence', None):
                 from .assistant_data import natural, fallback
                 try:
-                    content = natural(job, answer.content)
-                except ValueError:
+                    content = natural(job, answer.content, strict_numbers=(caps.name == 'compact'))
+                except ValueError as err:
                     repairs += 1
                     publish(job, 'reset_draft')
                     record(job, 'synthesis', status='invalid')
                     publish(job, 'progress', stage='repairing')
                     if repairs >= 2:
                         return AssistantReply(fallback(job))
-                    turns.append({
-                        'role': 'system',
-                        'content': 'บอกผลที่ผู้ใช้ถามพร้อมยอดรวมจริงจากข้อมูลที่อ่านมาให้ชัดเจน โดยไม่อ้างว่าบันทึก/แก้ไขสำเร็จแล้ว และไม่ใส่ลิงก์ URL ภายนอก',
-                    })
+                    if str(err) == 'unverified_amount':
+                        turns.append({
+                            'role': 'system',
+                            'content': 'จำนวนเงินบาทในคำตอบก่อนหน้าไม่ตรงกับ facts หรือผล calculate ที่อ่านมา กรุณาอ้างยอดบาทจาก facts/calculate โดยตรง ห้ามแปลงหน่วยสตางค์ผิดหรือเดาตัวเลขเพิ่ม',
+                        })
+                    else:
+                        turns.append({
+                            'role': 'system',
+                            'content': 'บอกผลที่ผู้ใช้ถามพร้อมยอดรวมจริงจากข้อมูลที่อ่านมาให้ชัดเจน โดยไม่อ้างว่าบันทึก/แก้ไขสำเร็จแล้ว และไม่ใส่ลิงก์ URL ภายนอก',
+                        })
                     continue
                 record(job, 'synthesis', status='ok')
                 return AssistantReply(content)
@@ -364,10 +380,33 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
 
             return checked(answer)
 
-        # Tool was called — reset require_tool
+        # Tool was called — reset require_tool and leave JSON-schema mode unless native API failed.
         require_tool = False
+        if not native_failed:
+            structured = False
 
         # --- TOOL EXECUTION ---
+        active_names = {t['function']['name'] for t in active_tools()}
+        if answer.tool_name not in active_names:
+            if sandbox:
+                sandbox.last_failure = 'wrong_tool'
+                invalid(answer, dict(error='wrong_tool', message='Use only registered tools from the active catalog: ' + ', '.join(sorted(active_names))))
+            else:
+                kit_needed = TOOLKIT_BY_TOOL.get(answer.tool_name)
+                if kit_needed and not caps.static_full_catalog:
+                    invalid(answer, dict(
+                        error='toolkit_not_loaded',
+                        message=f'Call load_toolkit(toolkit="{kit_needed}") first before calling {answer.tool_name}.',
+                    ))
+                else:
+                    invalid(answer, dict(
+                        error='unknown_tool',
+                        message='Use only registered tools from the active catalog: ' + ', '.join(sorted(active_names)),
+                    ))
+            if repairs >= 2:
+                return finish()
+            continue
+
         if answer.tool_name == 'calculate':
             from .assistant_calculator import run as run_calc
             stage = 'lookup'
@@ -378,6 +417,12 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                 if repairs >= 2:
                     return finish()
                 continue
+            calc_vals = list(getattr(job, '_calc_values', []))
+            for k in ('result', 'exact', 'income', 'expense', 'net_savings', 'savings_rate_percent', 'delta', 'change_percent', 'principal', 'monthly_payment', 'total_payment', 'total_interest', 'target', 'saved', 'remaining', 'monthly_contribution'):
+                v = result.get(k)
+                if v is not None and isinstance(v, (str, int, float)):
+                    calc_vals.append(str(v))
+            job._calc_values = calc_vals
             record(job, 'tool', tool='calculate', status='ok')
             feedback(answer, result)
             continue
@@ -555,7 +600,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                     continue
                 except ValueError as error:
                     from .tool_arguments import feedback as argument_feedback
-                    invalid(answer, {**argument_feedback(error), 'error': 'invalid_reference', 'message': 'Use existing names only. If unknown/ambiguous or user wants to choose, omit that reference and resubmit the partial draft.'})
+                    invalid(answer, {**argument_feedback(error), 'error': 'invalid_reference', 'message': 'Use exact existing name strings (or scoped IDs) from workspace_reference_names without mixing accounts and categories. If unknown/ambiguous or user wants to choose, omit that reference and resubmit the partial draft.'})
                     if repairs >= 2:
                         return AssistantReply('ฉันยังจับคู่บัญชีหรือหมวดนี้ไม่ได้ค่ะ ช่วยระบุชื่อที่ต้องการอีกนิด ยังไม่ได้บันทึกข้อมูล')
                     continue
@@ -591,6 +636,18 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                 ):
                     capture_checked = True
                     invalid(answer, dict(error='check_missing_amount', issues=[dict(field='amount', code='missing')], message='User message contains currency amounts but draft omitted amount. Include the stated amount in satang if present.'))
+                    continue
+                if (
+                    caps.draft_completion_helper and not sandbox and not description_checked and value.intent != 'chat'
+                    and value.description is None and value.transactions is None and not value.continue_draft
+                    and not job.payload.get('attachment_id')
+                    and value.amount is not None
+                    and (value.account_id is not None or value.account is not None)
+                    and (value.category_id is not None or value.category is not None)
+                    and len((job.payload.get('text', '') or '').strip()) >= 4
+                ):
+                    description_checked = True
+                    invalid(answer, dict(error='check_missing_description', issues=[dict(field='description', code='missing')], message='Draft omitted description. Provide a concise Thai description of the item/purpose from the user message.'))
                     continue
                 if caps.draft_completion_helper and not sandbox:
                     from .assistant_draft_completion import complete_draft

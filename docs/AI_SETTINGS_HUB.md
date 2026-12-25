@@ -14,7 +14,10 @@ workspace usage/providers. Members retain access to their own memory and never
 receive owner configuration, usage or lab controls through this page.
 
 Model cards display the current routing role (primary/backup, disabled or blocked
-by workspace Cloud policy), selected output/Thinking/Temperature and image ability.
+by workspace Cloud policy), effective `harness_profile` (`standard` or `compact`,
+resolved from `auto` or an explicit override), selected output/Thinking/Temperature
+and image ability. AI Lab executes synthetic checks using the same production
+`catalog_for_profile` tool schema as Web Chat.
 Timeout/retry details are collapsed; secondary discovery, duplicate and delete
 operations live in the more menu. Duplicating copies settings, never an API key.
 The separate Connections view exposes configured destinations and whether an

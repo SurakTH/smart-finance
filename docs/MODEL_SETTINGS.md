@@ -6,6 +6,16 @@ Quick values include 2,048, 8,192, 32,000, 65,536 and 131,072. The editor shows 
 active-settings summary, and its header/actions stay visible while scrolling.
 The settings page has jump links for Chat, receipts, the lab and personal settings.
 
+## Harness Profile (`auto | standard | compact`)
+
+Each model profile can choose a `harness_profile`:
+
+- **`auto` (default):** Resolves to `compact` for Ollama and small OpenAI-compatible models (e.g. `<=14B`, `e4b`, `mini`/`small`), and `standard` for cloud and large models.
+- **`standard`:** Uses the static 8-tool catalog with an immutable KV-cache-safe prefix, parallel read calls, direct single-call vision (when enabled), and relaxed Tiered Trust prose replies with SQL Evidence Cards.
+- **`compact`:** Uses a lean catalog with `load_toolkit`, sequential single-tool calls, non-duplicated JSON-schema fallback, 2-stage cached receipt OCR with non-downgrading retry, Profile-Aware `strict_numbers` baht verification in prose, and small-model draft completion guards (`without_unsourced_amounts`, `check_missing_amount`, `check_missing_description`, `complete_draft`).
+
+When a fallback switches between providers with different effective profiles, the runtime rebuilds the system instruction automatically to match the active profile. For local `gemma4:e4b` on Ollama, the tested recommendation is **`compact`**, **Thinking `default`** (for both Chat and Inbox), **Temperature `0.1`**, and **4,096 output tokens**.
+
 ## Numeric entry and provider defaults
 
 The editor keeps raw numeric input separate from the saved integer token value.

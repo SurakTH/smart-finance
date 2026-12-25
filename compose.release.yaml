@@ -1,6 +1,6 @@
 # Prebuilt multi-arch images from GHCR (amd64 + arm64). Never build on the production host.
 # Automated deploys pin BACKEND_IMAGE and WEB_IMAGE to the exact tested commit SHA;
-# manual prebuilt runs can set SF_IMAGE_TAG (e.g. SF_IMAGE_TAG=v0.2.0, defaults to latest).
+# manual prebuilt runs can set SF_IMAGE_TAG (e.g. SF_IMAGE_TAG=v0.2.1, defaults to latest).
 services:
   api:
     image: ${BACKEND_IMAGE:-ghcr.io/surakth/smart-finance/backend:${SF_IMAGE_TAG:-latest}}

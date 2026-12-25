@@ -27,7 +27,9 @@ def feedback(error):
     field=getattr(error,'field',None)
     if not found and isinstance(field,str) and field in FIELDS:found=[dict(field=field,code='unknown_reference')]
     hints=list(dict.fromkeys(HELP[v['field'].split('.')[0]] for v in found if v['field'].split('.')[0] in HELP))
-    from .assistant_data import BalanceFilterConflict
+    from .assistant_data import BalanceFilterConflict, FetchArgumentError
     if isinstance(error,BalanceFilterConflict):
         return dict(issues=found,message='balances is the current accumulated wallet balance, not transactions in a period. Remove the listed transaction-only filters (including period/metric/category). Keep the requested wallet if any. For period spending use summary instead. Do not ask the user to rephrase.')
+    if isinstance(error,FetchArgumentError):
+        return dict(issues=found,message=str(error))
     return dict(issues=found,message=' '.join(hints[:3]) or 'แก้ argument ของเครื่องมือเองจากบริบทหรือค้นชื่อจริงก่อน ไม่ต้องให้ผู้ใช้กรอก format ห้ามเลือกผู้ใช้หรือ workspace อื่น')

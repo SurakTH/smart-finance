@@ -185,6 +185,12 @@ def call_model(db, job):
             continue
 
         caps = capabilities(p)
+        provider_messages = messages
+        if assistant and job.task == 'chat':
+            provider_profile = resolve_profile(p)
+            if provider_profile != primary_profile:
+                from .assistant_context import instruction as assistant_instruction
+                provider_messages = [{'role': 'system', 'content': assistant_instruction(db, job.workspace_id, profile=provider_profile)}, *messages[1:]]
         for attempt in range(p.retries + 1):
             if getattr(job, '_assistant_requests', 0) >= REQUESTS:
                 job._last_ai_error = 'turn_limit'
@@ -214,7 +220,7 @@ def call_model(db, job):
                     # - Compact profile OR Inbox extract: 2-stage cached OCR via receipt_reader.read()
                     #   (reusing in-memory job._receipt_reading across retries so vision never reruns!).
                     if assistant and caps.direct_vision:
-                        return converse(db, job, p, client, url, headers, extensions, messages, deadline, read_budget), False
+                        return converse(db, job, p, client, url, headers, extensions, provider_messages, deadline, read_budget), False
                     in_mem = getattr(job, '_receipt_reading', None)
                     reading = (
                         in_mem
@@ -226,7 +232,7 @@ def call_model(db, job):
                     job._receipt_reading = reading
                     document = reading['document']
                     if assistant:
-                        context = receipt_reader.text_messages(messages, document, image.id) if document['is_receipt'] else messages
+                        context = receipt_reader.text_messages(provider_messages, document, image.id) if document['is_receipt'] else provider_messages
                         return converse(db, job, p, client, url, headers, extensions, context, deadline, read_budget), False
                     if not document['is_receipt']:
                         return [], False
@@ -235,7 +241,7 @@ def call_model(db, job):
                     return [ProposalInput(description=description, amount=amount if amount and amount > 0 else None, kind='income' if document['kind'] == 'income' else 'expense')], False
 
                 if assistant:
-                    return converse(db, job, p, client, url, headers, extensions, messages, deadline, read_budget), False
+                    return converse(db, job, p, client, url, headers, extensions, provider_messages, deadline, read_budget), False
 
                 body = {'model': p.model, 'messages': messages, **parameters(p)}
                 if job.task == 'extract' and job.payload.get('attachment_id'):

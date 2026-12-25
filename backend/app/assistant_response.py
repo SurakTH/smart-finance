@@ -72,30 +72,34 @@ def request_messages(messages):
     return prefix + [m for m in messages if m['role'] != 'system']
 
 
+_THOUGHT_RE = re.compile(r'<think\b[^>]*>.*?(?:</think>|$)|<thought\b[^>]*>.*?(?:</thought>|$)|<\|thought\|>.*?(?:<\|thought\|>|$)', flags=re.S | re.I)
+_THOUGHT_CLOSED_RE = re.compile(r'<think\b[^>]*>.*?</think>|<thought\b[^>]*>.*?</thought>|<\|thought\|>.*?<\|thought\|>', flags=re.S | re.I)
+_THOUGHT_OPEN_RE = re.compile(r'<think\b|<thought\b|<\|thought\|>', flags=re.I)
+
+
 def visible(text):
-    return re.sub(r'<think\b[^>]*>.*?(?:</think>|$)', '', text, flags=re.S | re.I).strip()
+    return _THOUGHT_RE.sub('', text).strip()
 
 
 def visible_stream_prefix(text):
     """Return the visible prefix safe to emit incrementally while streaming."""
-    if '<think' in text.lower():
-        cleaned = re.sub(r'<think\b[^>]*>.*?</think>', '', text, flags=re.S | re.I)
-        # If an unclosed <think> tag is still streaming, do not leak partial think text.
-        open_idx = cleaned.lower().find('<think')
-        if open_idx >= 0:
-            cleaned = cleaned[:open_idx]
+    if _THOUGHT_OPEN_RE.search(text):
+        cleaned = _THOUGHT_CLOSED_RE.sub('', text)
+        match = _THOUGHT_OPEN_RE.search(cleaned)
+        if match:
+            cleaned = cleaned[:match.start()]
         return cleaned.lstrip()
     return text.lstrip()
 
 
-def completion_choice(choice):
+def completion_choice(choice, allow_unknown_tools=False):
     from .ai_errors import AIRequestError
     if choice.get('finish_reason') == 'length':
         raise AIRequestError('output_limit')
-    return completion(choice['message'])
+    return completion(choice['message'], allow_unknown_tools=allow_unknown_tools)
 
 
-def completion(message):
+def completion(message, allow_unknown_tools=False):
     if not isinstance(message, dict):
         raise ValueError('Invalid message')
     content = message.get('content') or ''
@@ -105,7 +109,7 @@ def completion(message):
     if not isinstance(tools, list) or len(tools) > MAX_TOOL_CALLS:
         raise ValueError('Too many tools')
     if len(tools) > 1:
-        calls = tuple(completion({'tool_calls': [tool]}) for tool in tools)
+        calls = tuple(completion({'tool_calls': [tool]}, allow_unknown_tools=allow_unknown_tools) for tool in tools)
         if len({c.call_id for c in calls}) != len(calls):
             raise ValueError('Duplicate tool id')
         continuation = {
@@ -125,7 +129,10 @@ def completion(message):
     function = tool.get('function', {})
     if not isinstance(function, dict):
         raise ValueError('Invalid function')
-    if tool.get('type', 'function') != 'function' or function.get('name') not in ALLOWED_TOOLS:
+    fn_name = function.get('name')
+    if tool.get('type') not in (None, '', 'function') or not isinstance(fn_name, str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,100}', fn_name):
+        raise ValueError('Unknown tool')
+    if not allow_unknown_tools and fn_name not in ALLOWED_TOOLS:
         raise ValueError('Unknown tool')
     arguments = function.get('arguments')
     if not isinstance(arguments, str) or len(arguments) > 16000:
@@ -142,7 +149,7 @@ def completion(message):
     return AssistantReply('', arguments, function['name'], identifier, continuation)
 
 
-def read_stream(response, job, deadline=None):
+def read_stream(response, job, deadline=None, allow_unknown_tools=False):
     """Stream OpenAI-compatible SSE chunks with incremental delta publishing."""
     from .chat_stream import publish
     text = ''
@@ -216,7 +223,7 @@ def read_stream(response, job, deadline=None):
                 if not isinstance(call, dict):
                     raise ValueError('Invalid tool')
                 index = call.get('index', 0)
-                if type(index) is not int or not 0 <= index < MAX_TOOL_CALLS or call.get('type', 'function') != 'function':
+                if type(index) is not int or not 0 <= index < MAX_TOOL_CALLS or call.get('type') not in (None, '', 'function'):
                     raise ValueError('Invalid tool')
                 entry = tools.setdefault(index, dict(type='function', id='', function=dict(name='', arguments='')))
                 tool_seen = True
@@ -258,7 +265,7 @@ def read_stream(response, job, deadline=None):
         if sorted(tools) != list(range(len(tools))):
             raise ValueError('Invalid tool indices')
         message['tool_calls'] = [{**v, 'id': v['id'] or 'call_sf_read_' + str(k)} for k, v in sorted(tools.items())]
-    result = completion(message)
+    result = completion(message, allow_unknown_tools=allow_unknown_tools)
     if not result.content and result.draft is None and not result.calls:
         raise ValueError('Empty completion')
     return result

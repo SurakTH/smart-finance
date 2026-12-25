@@ -429,3 +429,115 @@ def test_telegram_inline_keyboard_delivery_and_callback_confirm(channel):
         reply = resolve_callback(db, tid, 'cb-id-1', confirm_cb)
     assert 'บันทึกรายการเรียบร้อย' in reply
     assert len(c.get(b + '/transactions').json()) == 1
+
+
+# ---------------------------------------------------------------------------
+# 7. Harness Hardening & Small-Model Fixes (Phase 2 Regression Tests)
+# ---------------------------------------------------------------------------
+
+def test_stream_options_error_field_and_runtime_retry():
+    from app.ai_errors import ensure_response
+    resp = httpx.Response(
+        400,
+        json={'error': {'message': 'Unknown parameter: stream_options', 'param': 'stream_options'}},
+    )
+    with pytest.raises(ai.AIRequestError if hasattr(ai, 'AIRequestError') else Exception) as exc:
+        ensure_response(resp)
+    assert exc.value.field == 'stream_options'
+
+
+def test_compact_vs_standard_instruction_and_draft_hints(actor):
+    from app.assistant_context import instruction
+    c, w, u = actor
+    with SessionLocal() as db:
+        compact_prompt = instruction(db, w, profile='compact')
+        standard_prompt = instruction(db, w, profile='standard')
+    assert 'Sequential Tool Calls' in compact_prompt
+    assert 'load_toolkit' in compact_prompt
+    assert 'description' in compact_prompt
+    assert 'do not batch parallel calls' in compact_prompt
+    assert 'Parallel & Efficient Reads' in standard_prompt
+    tools = catalog_for_profile('compact', set(), has_images=False)
+    pt = next(t for t in tools if t['function']['name'] == 'prepare_transaction')
+    assert 'description' in pt['function']['parameters']['properties']['description']
+
+
+def test_sse_null_type_thought_stripping_and_allow_unknown_tools():
+    from app.assistant_response import completion, read_stream, visible, visible_stream_prefix
+    assert visible('<thought>hidden</thought>คำตอบจริง') == 'คำตอบจริง'
+    assert visible('<|thought|>secret<|thought|>ตอบ') == 'ตอบ'
+    assert visible_stream_prefix('สวัสดี <thought>กำลังคิด') == 'สวัสดี '
+    assert visible_stream_prefix('สวัสดี <|thought|>กำลังคิด') == 'สวัสดี '
+    frames = [
+        {'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'c1', 'type': None, 'function': {'name': 'fetch_finance', 'arguments': '{"resource":'}}]}}]},
+        {'choices': [{'delta': {'tool_calls': [{'index': 0, 'type': '', 'function': {'name': '', 'arguments': '"balances"}'}}]}, 'finish_reason': 'tool_calls'}]},
+    ]
+    sse_resp = httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=''.join('data: ' + json.dumps(f) + '\n\n' for f in frames) + 'data: [DONE]\n\n')
+    parsed = read_stream(sse_resp, SimpleNamespace(payload={}))
+    assert parsed.tool_name == 'fetch_finance' and json.loads(parsed.draft) == {'resource': 'balances'}
+    unknown = {'tool_calls': [{'id': 'u1', 'type': 'function', 'function': {'name': 'totally_unknown_tool', 'arguments': '{}'}}]}
+    with pytest.raises(ValueError):
+        completion(unknown)
+    allowed = completion(unknown, allow_unknown_tools=True)
+    assert allowed.tool_name == 'totally_unknown_tool'
+
+
+def test_named_references_accepts_scoped_uuid_and_rejects_foreign_uuid(assistant):
+    from app.chat_dialogue import named_references
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    other_ws = c.post('/workspaces', json={'name': 'Foreign WS'}).json()['id']
+    foreign_wallet = next(a['id'] for a in c.get(f'/workspaces/{other_ws}/accounts').json() if a['kind'] == 'asset')
+    with SessionLocal() as db:
+        room = db.get(Conversation, cid)
+        resolved = json.loads(named_references(db, room, json.dumps({'intent': 'create', 'kind': 'expense', 'account': wallet, 'category': cat})))
+        assert resolved['account_id'] == wallet and resolved['category_id'] == cat
+        with pytest.raises(ValueError):
+            named_references(db, room, json.dumps({'intent': 'create', 'kind': 'expense', 'account': foreign_wallet}))
+        with pytest.raises(ValueError):
+            named_references(db, room, json.dumps({'intent': 'create', 'kind': 'expense', 'account': cat}))
+
+
+def test_strict_numbers_compact_vs_standard_and_group_by_normalization(assistant):
+    from app.assistant_data import natural, FetchArgumentError
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    post(12000, 'กาแฟ')
+    with SessionLocal.begin() as db:
+        room = db.get(Conversation, cid)
+        job = SimpleNamespace(workspace_id=w, user_id=u.id, payload={'conversation_id': cid, 'text': 'สรุปรายจ่าย'})
+        res = fetch_read(db, room, job, json.dumps({'resource': 'analytics', 'group_by': 'account'}))
+        assert res['resource'] == 'analytics' and res['ranking'][0]['amount_satang'] == 12000
+        with pytest.raises(FetchArgumentError) as exc:
+            fetch_read(db, room, job, json.dumps({'resource': 'summary', 'group_by': 'account'}))
+        assert any(i['field'] == 'resource' for i in exc.value.issues)
+        # Compact strict_numbers blocks satang-confused / hallucinated THB amounts
+        with pytest.raises(ValueError, match='unverified_amount'):
+            natural(job, 'ยอดใช้จ่ายของคุณคือ 12,000.00 บาทค่ะ', strict_numbers=True)
+        # Accepts verified amount and calculate outputs
+        assert '120.00' in natural(job, 'ยอดใช้จ่ายคือ 120.00 บาทค่ะ', strict_numbers=True)
+        job._calc_values = ['40.00']
+        assert '40.00' in natural(job, 'ยอดใช้จ่าย 120 บาท เฉลี่ย 40.00 บาทค่ะ', strict_numbers=True)
+        # Standard mode keeps relaxed Tiered Trust
+        assert '999.00' in natural(job, 'ยอดสมมติเปรียบเทียบ 999.00 บาทค่ะ', strict_numbers=False)
+
+
+def test_runtime_resets_structured_after_repair_and_guides_unloaded_toolkit(assistant):
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    state['responses'] = [
+        tool('prepare_management_plan', {'operations': []}),
+        {'content': 'กำลังโหลดเครื่องมือจัดการให้ค่ะ'},
+    ]
+    # First call fails with toolkit_not_loaded (repairable, not crash)
+    reply = send('ช่วยจัดการเป้าหมายให้หน่อย')
+    assert len(state['calls']) >= 2
+    first_tool_msg = next(json.loads(m['content']) for m in state['calls'][1]['messages'] if m['role'] == 'tool')
+    assert first_tool_msg['error'] == 'toolkit_not_loaded'
+    assert 'load_toolkit' in first_tool_msg['message']
+
+
+def test_ai_sandbox_uses_inlined_production_catalog():
+    from app.ai_sandbox import Sandbox
+    for case in ('balance', 'monthly', 'transaction', 'receipt'):
+        tools = Sandbox(case, profile='compact').tools
+        encoded = json.dumps(tools)
+        assert '$ref' not in encoded and '$defs' not in encoded
+

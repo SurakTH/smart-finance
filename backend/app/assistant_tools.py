@@ -99,8 +99,12 @@ def draft_schema():
         props.pop('reply', None)
         if 'intent' in props:
             props['intent'] = {'type': 'string', 'enum': ['create']}
+        if 'description' in props:
+            props['description']['description'] = 'Required concise Thai description of the item/purpose (e.g. "กาแฟ", "ค่าซักรีด", "ยอดยกมาธนาคาร"); no newlines.'
         if 'amount' in props:
             props['amount']['description'] = 'Integer SATANG: 60 baht=6000. Omit only if unknown. Separate prices => transactions array.'
+        if 'account' in props:
+            props['account']['description'] = 'Exact wallet name from workspace_reference_names (NOT UUID).'
         if 'transactions' in props:
             props['transactions']['description'] = 'Separate purchases (up to 10): [{description,amount,...}]. Omit root single-item fields.'
         if 'category' in props:

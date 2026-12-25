@@ -61,6 +61,13 @@ def named_references(db,c,raw):
             value=item.pop(name,None)
             if value is None:continue
             rows=list(db.scalars(select(Account.id).where(Account.workspace_id==c.workspace_id,Account.kind.in_(kinds),func.lower(Account.name)==value.strip().lower()).limit(2)))
+            if not rows:
+                try:
+                    parsed_uuid=str(UUID(value.strip()))
+                except (ValueError,AttributeError):
+                    parsed_uuid=None
+                if parsed_uuid:
+                    rows=list(db.scalars(select(Account.id).where(Account.workspace_id==c.workspace_id,Account.kind.in_(kinds),Account.id==parsed_uuid).limit(2)))
             field=name+'_id'
             if len(rows)!=1 or item.get(field) not in (None,rows[0]):
                 error=ValueError('Unknown or ambiguous reference');error.field=name;raise error

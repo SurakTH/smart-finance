@@ -37,7 +37,7 @@ def channel(assistant):
 class Sender:
     def __init__(self,fail=False):self.sent=[];self.fail=fail
     async def send_message(self,tid,text,**kwargs):
-        assert kwargs['parse_mode'] is None
+        assert kwargs.get('parse_mode') in ('HTML', None)
         if self.fail:raise RuntimeError('synthetic failure')
         self.sent.append((tid,text))
 

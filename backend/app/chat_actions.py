@@ -345,3 +345,142 @@ def begin_request(db,c,user_id):
     context.pop('review_message_id',None)
     if action and action.status!='pending':context.pop('review_action_id',None)
     c.capture_context=context
+
+
+def _apply_item_patch(db, wid, tx, patch):
+    """Validate and apply inline quick-edit fields to a single draft transaction."""
+    updated = dict(tx)
+    if patch.get('description') is not None:
+        desc = patch['description'].strip()
+        if not desc:
+            raise HTTPException(422, 'กรุณาระบุรายละเอียดรายการ')
+        updated['description'] = desc
+    if patch.get('amount') is not None:
+        if patch['amount'] <= 0 or patch['amount'] > 100_000_000_000:
+            raise HTTPException(422, 'จำนวนเงินต้องมากกว่า 0 และไม่เกินขอบเขตที่รองรับ')
+        updated['amount'] = int(patch['amount'])
+    if patch.get('occurred_on') is not None:
+        raw_date = str(patch['occurred_on']).strip()
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw_date):
+            raise HTTPException(422, 'วันที่ต้องอยู่ในรูปแบบ YYYY-MM-DD')
+        try:
+            updated['occurred_on'] = date.fromisoformat(raw_date).isoformat()
+        except ValueError:
+            raise HTTPException(422, 'วันที่ไม่ถูกต้อง กรุณาตรวจวัน เดือน และปี')
+    kind = updated['kind']
+    if patch.get('account_id') is not None:
+        acc = get_scoped(db, Account, wid, patch['account_id'])
+        allowed = ('asset', 'liability') if kind in ('expense', 'opening') else ('asset',)
+        if acc.kind not in allowed:
+            raise HTTPException(422, 'ชนิดบัญชีไม่ตรงกับประเภทรายการ')
+        updated['account_id'] = acc.id
+    if patch.get('category_id') is not None:
+        if kind not in ('income', 'expense'):
+            raise HTTPException(422, 'รายการประเภทนี้ไม่ใช้หมวดหมู่')
+        cat = get_scoped(db, Account, wid, patch['category_id'])
+        if cat.kind != kind:
+            raise HTTPException(422, 'ชนิดหมวดหมู่ไม่ตรงกับประเภทรายการ')
+        updated['category_id'] = cat.id
+    if patch.get('other_account_id') is not None:
+        if kind not in ('transfer', 'card_payment'):
+            raise HTTPException(422, 'รายการประเภทนี้ไม่ใช้บัญชีปลายทาง')
+        other = get_scoped(db, Account, wid, patch['other_account_id'])
+        expected = 'asset' if kind == 'transfer' else 'liability'
+        if other.kind != expected:
+            raise HTTPException(422, 'ชนิดบัญชีปลายทางไม่ตรงกับประเภทรายการ')
+        if other.id == updated['account_id']:
+            raise HTTPException(422, 'บัญชีปลายทางต้องไม่ซ้ำกับบัญชีต้นทาง')
+        updated['other_account_id'] = other.id
+    if kind in ('transfer', 'card_payment') and updated.get('other_account_id') == updated.get('account_id'):
+        raise HTTPException(422, 'บัญชีปลายทางต้องไม่ซ้ำกับบัญชีต้นทาง')
+    updated['idempotency_key'] = str(uuid4())
+    try:
+        validated = TransactionInput(**updated).model_dump(mode='json')
+    except ValidationError:
+        raise HTTPException(422, 'ข้อมูลรายการไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง')
+    return validated
+
+
+def patch_pending_action(db, c, user_id, action_id, items_patch=None, remove_index=None, reason=None):
+    """Atomically edit a pending draft action on ChatDraftCard without calling AI."""
+    from copy import deepcopy
+    from .chat_batch import annotate
+    from .chat_search import ui_state
+
+    action = db.scalar(
+        select(ChatAction)
+        .where(
+            ChatAction.id == action_id,
+            ChatAction.workspace_id == c.workspace_id,
+            ChatAction.conversation_id == c.id,
+            ChatAction.user_id == user_id,
+        )
+        .with_for_update()
+    )
+    if not action:
+        raise HTTPException(404, 'ไม่พบข้อเสนอในห้องนี้')
+    if action.status != 'pending' or action.expires <= now():
+        raise HTTPException(409, 'ข้อเสนอนี้หมดอายุหรือถูกดำเนินการไปแล้ว')
+
+    payload = deepcopy(action.payload or {})
+    ptype = payload.get('type')
+    if ptype in ('management', 'inbox_action', 'reversal') or payload.get('mode') == 'reverse':
+        raise HTTPException(422, 'ข้อเสนอประเภทนี้ยังไม่รองรับการแก้ไขบนการ์ด')
+    if items_patch is None and remove_index is None and reason is None:
+        raise HTTPException(422, 'ไม่มีข้อมูลที่ต้องการแก้ไข')
+    if items_patch is not None and remove_index is not None:
+        raise HTTPException(422, 'กรุณาเลือกลบรายการหรือแก้ไขรายการทีละอย่าง')
+
+    if remove_index is not None:
+        if ptype != 'transactions':
+            raise HTTPException(422, 'ลบรายการย่อยได้เฉพาะชุดหลายรายการ')
+        items = payload.get('items') or []
+        if not 0 <= remove_index < len(items):
+            raise HTTPException(422, 'ไม่พบหมายเลขรายการที่ต้องการลบ')
+        if len(items) <= 1:
+            raise HTTPException(422, 'เหลือรายการเดียวแล้ว กดยกเลิกแทนได้เลยค่ะ')
+        items.pop(remove_index)
+        payload['items'] = items
+
+    if items_patch is not None:
+        if ptype == 'transactions':
+            items = payload.get('items') or []
+            if len(items_patch) != len(items):
+                raise HTTPException(422, 'จำนวนรายการที่ส่งแก้ไม่ตรงกับร่างปัจจุบัน')
+            for i, patch in enumerate(items_patch):
+                tx = _apply_item_patch(db, c.workspace_id, items[i]['transaction'], patch)
+                items[i]['transaction'] = tx
+                items[i]['after'] = summary(db, c.workspace_id, tx)
+                items[i]['revision_key'] = str(uuid4())
+            payload['items'] = items
+        else:
+            if len(items_patch) != 1:
+                raise HTTPException(422, 'ร่างรายการเดี่ยวรับข้อมูลแก้ไขได้ 1 รายการ')
+            tx = _apply_item_patch(db, c.workspace_id, payload['transaction'], items_patch[0])
+            payload['transaction'] = tx
+            payload['after'] = summary(db, c.workspace_id, tx)
+            payload['revision_key'] = str(uuid4())
+
+    if payload.get('target'):
+        if reason is not None:
+            cleaned_reason = reason.strip()
+            if not cleaned_reason:
+                raise HTTPException(422, 'กรุณาระบุเหตุผลการแก้ไข')
+            payload['reason'] = cleaned_reason[:300]
+        try:
+            CorrectionInput(reason=payload['reason'], idempotency_key=payload['revision_key'], transaction=payload['transaction'])
+        except ValidationError:
+            raise HTTPException(422, 'ข้อมูลการแก้ไขไม่ถูกต้อง')
+
+    payload = annotate(db, c.workspace_id, payload)
+    action.payload = payload
+    action.expires = now() + 900
+    db.flush()
+
+    ctx = dict(c.capture_context or {})
+    if ctx.get('review_action_id') == action.id and ctx.get('review_message_id'):
+        review_msg = db.get(Message, ctx['review_message_id'])
+        if review_msg and review_msg.workspace_id == c.workspace_id and review_msg.conversation_id == c.id and review_msg.role == 'assistant':
+            review_msg.content = review_text(action)
+    db.flush()
+    return ui_state(db, c.workspace_id, c.id, user_id)['pending_action']

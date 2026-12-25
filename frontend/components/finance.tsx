@@ -2,7 +2,7 @@
 import {ReceiptDetails,type ReceiptInfo} from "./receipt-details";
 import {imageInputError,transferredFiles} from "../lib/chat-images";
 import {ChatEvidence,type Evidence} from "./chat-evidence";
-import {ChatDraftCard,type PendingAction,type ClarificationState} from "./chat-draft-card";
+import {ChatDraftCard,type PendingAction,type ClarificationState,type DraftPatchBody} from "./chat-draft-card";
 import {ChatMarkdown} from "./chat-markdown";
 import {useChatStream} from "./use-chat-stream";
 import {WorkspaceManager} from "./workspaces";
@@ -202,13 +202,79 @@ export default function Finance() {
     update(); media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
+  const focusMessageRef = useRef(focusMessage);
+  focusMessageRef.current = focusMessage;
   useEffect(() => {
     if (!isChat) return;
+    const root = document.documentElement;
+    root.classList.add("chat-viewport-lock");
+    if (window.scrollY !== 0) window.scrollTo(0, 0);
     const viewport = window.visualViewport;
-    const resize = () => document.documentElement.style.setProperty("--chat-height", `${Math.round(viewport?.height || window.innerHeight)}px`);
-    resize(); viewport?.addEventListener("resize", resize);
-    return () => { viewport?.removeEventListener("resize", resize); document.documentElement.style.removeProperty("--chat-height"); };
-  }, [isChat]);
+    let rafId = 0;
+    let lastHeight = -1;
+    let lastTop = -1;
+    let lastWidth = Math.round(viewport ? viewport.width : window.innerWidth);
+    let baselineHeight = Math.max(window.innerHeight, Math.round(viewport?.height || 0));
+    let wasKbOpen = false;
+    const resetBaseline = () => {
+      const h = Math.round(viewport ? viewport.height : window.innerHeight);
+      baselineHeight = Math.max(window.innerHeight, h);
+      lastWidth = Math.round(viewport ? viewport.width : window.innerWidth);
+    };
+    const apply = () => {
+      rafId = 0;
+      const width = Math.round(viewport ? viewport.width : window.innerWidth);
+      const height = Math.round(viewport ? viewport.height : window.innerHeight);
+      const top = Math.round(viewport ? viewport.offsetTop : 0);
+      if (Math.abs(width - lastWidth) > 80) {
+        lastWidth = width;
+        baselineHeight = Math.max(window.innerHeight, height);
+      } else if (height > baselineHeight) {
+        baselineHeight = height;
+      }
+      if (height !== lastHeight) {
+        lastHeight = height;
+        root.style.setProperty("--chat-height", `${height}px`);
+      }
+      if (top !== lastTop) {
+        lastTop = top;
+        root.style.setProperty("--chat-top", `${top}px`);
+      }
+      const kbOpen = compact && (baselineHeight - height) > 120;
+      if (kbOpen) root.dataset.chatKeyboard = "open";
+      else delete root.dataset.chatKeyboard;
+      if (kbOpen && !wasKbOpen) {
+        if (window.scrollY !== 0) window.scrollTo(0, 0);
+        if (chatScroll.current && followBottom.current && !focusMessageRef.current) {
+          chatScroll.current.scrollTop = chatScroll.current.scrollHeight;
+        }
+      }
+      wasKbOpen = kbOpen;
+    };
+    const schedule = () => {
+      if (!rafId) rafId = requestAnimationFrame(apply);
+    };
+    const onOrientation = () => {
+      resetBaseline();
+      schedule();
+    };
+    apply();
+    viewport?.addEventListener("resize", schedule);
+    viewport?.addEventListener("scroll", schedule);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("orientationchange", onOrientation);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      viewport?.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("orientationchange", onOrientation);
+      root.classList.remove("chat-viewport-lock");
+      root.style.removeProperty("--chat-height");
+      root.style.removeProperty("--chat-top");
+      delete root.dataset.chatKeyboard;
+    };
+  }, [isChat, compact]);
   useEffect(() => {
     if (!historyOpen || !compact || !isChat) return;
     historyClose.current?.focus();
@@ -427,6 +493,17 @@ export default function Finance() {
       await loadChat(cid);
       await refresh();
     });
+  }
+  async function updateAction(actionId:string,body:DraftPatchBody){
+    if(!cid)return;
+    setBusy(true);setError('');
+    try{
+      const result=await api<{pending_action:PendingAction|null}>(base+'/conversations/'+cid+'/actions/'+actionId,body,'PATCH');
+      setPendingAction(result.pending_action||null);
+      await loadChat(cid);
+    }finally{
+      setBusy(false);
+    }
   }
   async function pickChoice(choice:string){
     if(!cid)return;
@@ -810,7 +887,7 @@ export default function Finance() {
                       <div className="ai-orb"><Sparkles size={32} /></div><p className="eyebrow">ผู้ช่วยการเงินของคุณ</p><h1>วันนี้ อยากคุย<br className="mobile-break" />เรื่องอะไร?</h1><p className="muted">มองภาพรวมเงินของคุณ หรือส่งสลิป<br />ให้ช่วยเตรียมรายการและยืนยันที่นี่</p>
                       <div className="chat-suggestions">{[{icon: Wallet, text: "ตอนนี้ฉันมีเงินเท่าไร?", detail: "ดูยอดสะสมจากบัญชีของคุณ"}, {icon: Paperclip, text: "อยากบันทึกจากสลิป", detail: "แนบรูป แล้วตรวจร่างก่อนยืนยัน"}, {icon: ChartNoAxesCombined, text: "เดือนนี้ใช้กับอะไรเยอะสุด?", detail: "ให้ช่วยอ่านและอธิบายข้อมูล"}, {icon: ArrowLeftRight, text: "เทียบรายจ่ายกับเดือนก่อนให้หน่อย", detail: "ดูว่าอะไรเพิ่มขึ้นหรือลดลง"}].map((prompt) => <button key={prompt.text} onClick={() => { if (chatInput.current) { chatInput.current.value = prompt.text; setChatText(prompt.text); chatInput.current.focus(); } }}><prompt.icon size={22} /><strong>{prompt.text}</strong><span>{prompt.detail}</span><ArrowUpRight size={16} /></button>)}</div>
                     </div>}
-                    {!focusMessage&&!liveDraft&&(pendingAction||clarification)&&<ChatDraftCard pendingAction={pendingAction} clarification={clarification} busy={busy||chatPending} onDecide={decideAction} onPickChoice={pickChoice}/>}
+                    {!focusMessage&&!liveDraft&&(pendingAction||clarification)&&<ChatDraftCard pendingAction={pendingAction} clarification={clarification} accounts={accounts} busy={busy||chatPending} onDecide={decideAction} onPickChoice={pickChoice} onUpdateAction={updateAction}/>}
                     {liveDraft?.text&&<div className="message assistant live-answer" aria-label="คำตอบที่กำลังทยอยแสดง"><span className="message-author"><Sparkles size={17}/> Finance AI <small>กำลังตอบ · ยังไม่สมบูรณ์</small></span><ChatMarkdown text={liveDraft.text}/></div>}
                     {streamNotice&&<p className="stream-notice" role="status">{streamNotice}</p>}
                     {(busy || chatPending || liveDraft) && !liveDraft?.text && messages.length > 0 && <div className="thinking" role="status"><span /><span /><span /> {streamNotice || "กำลังเตรียมคำตอบ"}</div>}
@@ -844,6 +921,15 @@ export default function Finance() {
                     ref={chatInput}
                     rows={1}
                     onInput={(e) => { setChatText(e.currentTarget.value); e.currentTarget.style.height = "auto"; e.currentTarget.style.height = Math.min(e.currentTarget.scrollHeight, 144) + "px"; }}
+                    onFocus={() => {
+                      if (!compact) return;
+                      requestAnimationFrame(() => {
+                        if (window.scrollY !== 0) window.scrollTo(0, 0);
+                        if (chatScroll.current && followBottom.current && !focusMessage) {
+                          chatScroll.current.scrollTop = chatScroll.current.scrollHeight;
+                        }
+                      });
+                    }}
                     onKeyDown={(e) => {
                       if(e.key==="Escape"&&chatFile&&!busy){e.preventDefault();setChatFile(null);setChatUploadError("");return;}
                       if (!compact && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); }

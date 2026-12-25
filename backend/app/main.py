@@ -17,7 +17,7 @@ from .ledger import initialize_workspace, post, get_scoped, account_balances
 
 from .reporting import transaction_report, monthly_report, active_entry, insights_report
 
-app = FastAPI(title='Smart Finance', version='0.2.1', docs_url='/docs')
+app = FastAPI(title='Smart Finance', version='0.3.0', docs_url='/docs')
 
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -402,6 +402,27 @@ def decide_chat_action(wid: str, cid: str, action_id: str, decision: Literal['co
     db.add(message); db.flush()
     bind_review(db, c, member.user_id, message)
     return {'ok': True, 'status': action.status, 'message': message.content}
+
+class ChatActionItemPatch(BaseModel):
+    description: str | None = Field(default=None, max_length=300)
+    amount: int | None = Field(default=None, strict=True)
+    occurred_on: str | None = Field(default=None, max_length=10)
+    account_id: str | None = Field(default=None, max_length=36)
+    category_id: str | None = Field(default=None, max_length=36)
+    other_account_id: str | None = Field(default=None, max_length=36)
+
+class ChatActionPatchInput(BaseModel):
+    items: list[ChatActionItemPatch] | None = Field(default=None, max_length=10)
+    remove_index: int | None = Field(default=None, ge=0, le=9, strict=True)
+    reason: str | None = Field(default=None, max_length=300)
+
+@app.patch('/workspaces/{wid}/conversations/{cid}/actions/{action_id}')
+def update_chat_action(wid: str, cid: str, action_id: str, data: ChatActionPatchInput, member: Membership = Depends(workspace_member), db: DBSession = Depends(get_db, scope='function')):
+    c = owned_conversation(db, wid, cid, member.user_id)
+    from .chat_actions import patch_pending_action
+    items_patch = [item.model_dump(exclude_unset=True) for item in data.items] if data.items is not None else None
+    updated = patch_pending_action(db, c, member.user_id, action_id, items_patch=items_patch, remove_index=data.remove_index, reason=data.reason)
+    return {'ok': True, 'pending_action': updated}
 
 @app.delete('/workspaces/{wid}/conversations/{cid}')
 def remove_conversation(wid: str, cid: str, member: Membership = Depends(workspace_member), db: DBSession = Depends(get_db, scope='function')):

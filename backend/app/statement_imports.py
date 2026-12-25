@@ -1,7 +1,5 @@
-"""Bounded CSV ingestion. Preview never posts; explicit confirmation is atomic."""
-import csv
+"""Bounded CSV/XLSX/PDF ingestion. Preview never posts; explicit confirmation is atomic."""
 import hashlib
-import io
 import json
 import re
 from collections import Counter
@@ -18,47 +16,19 @@ from .models import Account, Entry, Line, Membership, StatementImport, Statement
 from .schemas import TransactionInput
 from .security import workspace_member
 from .reporting import active_entry
+from .statement_parsers import ALIASES, MAX_CSV_BYTES, MAX_ROWS, parse_upload
 
 router=APIRouter(prefix='/workspaces/{wid}/imports')
-MAX_BYTES=2*1024*1024
-MAX_ROWS=500
-ALIASES={
-    'date':['date','transaction date','วันที่','วันที่ทำรายการ','วันที่รายการ'],
-    'description':['description','details','รายละเอียด','รายการ','รายละเอียดรายการ'],
-    'amount':['amount','จำนวนเงิน','จำนวนเงิน (บาท)','ยอดเงิน'],
-    'debit':['debit','withdrawal','withdrawals','ถอน','เงินออก','รายจ่าย','ถอนเงิน'],
-    'credit':['credit','deposit','deposits','ฝาก','เงินเข้า','รายรับ','ฝากเงิน'],
-    'kind':['type','kind','ประเภท'],
-    'category':['category','หมวดหมู่','หมวด'],
-    'reference':['reference','transaction id','reference no','เลขที่รายการ','รหัสรายการ'],
-    'balance':['balance','running balance','closing balance','ยอดคงเหลือ','ยอดคงเหลือ (บาท)','ยอดปิดงวด'],
-}
+MAX_BYTES=MAX_CSV_BYTES
 KINDS={'expense':'expense','รายจ่าย':'expense','debit':'expense','withdrawal':'expense','income':'income','รายรับ':'income','credit':'income','deposit':'income'}
 
 
 def fail(detail):raise HTTPException(422,detail)
 
 
-async def read(file,encoding):
-    raw=await file.read(MAX_BYTES+1)
-    if len(raw)>MAX_BYTES:raise HTTPException(413,'ไฟล์ต้องไม่เกิน 2 MB')
-    if encoding not in ('utf-8-sig','cp874'):fail('เลือก UTF-8 หรือ Thai Windows-874')
-    try:text=raw.decode(encoding)
-    except UnicodeError:fail('อ่านภาษาในไฟล์ไม่ได้ ลองเปลี่ยนการเข้ารหัสไฟล์')
-    if '\x00' in text:fail('รองรับไฟล์ CSV เท่านั้น ไม่รองรับ PDF หรือ Excel โดยตรง')
-    try:
-        dialect=csv.Sniffer().sniff(text[:8192],delimiters=',;\t')
-    except csv.Error:dialect=csv.excel
-    try:
-        rows=list(csv.reader(io.StringIO(text,newline=''),dialect))
-    except csv.Error:fail('โครงสร้าง CSV ไม่ถูกต้อง')
-    rows=[r for r in rows if any(c.strip() for c in r)]
-    if len(rows)<2:fail('ต้องมีหัวคอลัมน์และอย่างน้อยหนึ่งรายการ')
-    headers=[h.strip() for h in rows[0]]
-    if not all(headers) or len(set(headers))!=len(headers) or len(headers)>50:fail('ชื่อคอลัมน์ต้องไม่ว่าง ไม่ซ้ำ และไม่เกิน 50 คอลัมน์')
-    if len(rows)-1>MAX_ROWS:raise HTTPException(413,'นำเข้าได้ไม่เกิน 500 รายการต่อไฟล์')
-    if any(len(r)!=len(headers) for r in rows[1:]):fail('จำนวนคอลัมน์บางแถวไม่ตรงกับหัวตาราง')
-    return headers,[dict(zip(headers,r)) for r in rows[1:]]
+async def read(file,encoding,sheet='',header_row=None,pdf_password=''):
+    parsed=await parse_upload(file,encoding=encoding,sheet=sheet,header_row=header_row,pdf_password=pdf_password)
+    return parsed
 
 
 def suggested(headers):
@@ -66,30 +36,72 @@ def suggested(headers):
     return {key:next((normalized[a] for a in aliases if a in normalized),'') for key,aliases in ALIASES.items()}
 
 
+_MONTH_NAMES: dict[str, int] = {
+    'ม.ค.': 1, 'มค': 1, 'มกราคม': 1, 'jan': 1, 'january': 1,
+    'ก.พ.': 2, 'กพ': 2, 'กุมภาพันธ์': 2, 'feb': 2, 'february': 2,
+    'มี.ค.': 3, 'มีค': 3, 'มีนาคม': 3, 'mar': 3, 'march': 3,
+    'เม.ย.': 4, 'เมย': 4, 'เมษายน': 4, 'apr': 4, 'april': 4,
+    'พ.ค.': 5, 'พค': 5, 'พฤษภาคม': 5, 'may': 5,
+    'มิ.ย.': 6, 'มิย': 6, 'มิถุนายน': 6, 'jun': 6, 'june': 6,
+    'ก.ค.': 7, 'กค': 7, 'กรกฎาคม': 7, 'jul': 7, 'july': 7,
+    'ส.ค.': 8, 'สค': 8, 'สิงหาคม': 8, 'aug': 8, 'august': 8,
+    'ก.ย.': 9, 'กย': 9, 'กันยายน': 9, 'sep': 9, 'sept': 9, 'september': 9,
+    'ต.ค.': 10, 'ตค': 10, 'ตุลาคม': 10, 'oct': 10, 'october': 10,
+    'พ.ย.': 11, 'พย': 11, 'พฤศจิกายน': 11, 'nov': 11, 'november': 11,
+    'ธ.ค.': 12, 'ธค': 12, 'ธันวาคม': 12, 'dec': 12, 'december': 12,
+}
+
+
 def amount(value):
-    value=value.strip().replace(',','').replace('฿','').strip()
-    if not value or value=='-':return None
-    if not re.fullmatch(r'[+-]?\d+(?:\.\d{1,2})?',value):raise ValueError('จำนวนเงินต้องเป็นบาทและมีทศนิยมไม่เกิน 2 ตำแหน่ง')
-    try:result=Decimal(value)*100
+    raw = value.strip()
+    negative = False
+    if raw.startswith('(') and raw.endswith(')'):
+        negative = True
+        raw = raw[1:-1].strip()
+    raw = re.sub(r'\s*(?:thb|บาท)$', '', raw, flags=re.IGNORECASE).strip()
+    raw = raw.replace(',','').replace('฿','').strip()
+    if not raw or raw=='-':return None
+    if not re.fullmatch(r'[+-]?\d+(?:\.\d{1,2})?',raw):raise ValueError('จำนวนเงินต้องเป็นบาทและมีทศนิยมไม่เกิน 2 ตำแหน่ง')
+    try:result=Decimal(raw)*100
     except InvalidOperation:raise ValueError('จำนวนเงินไม่ถูกต้อง') from None
     n=int(result)
+    if negative and n > 0:
+        n = -n
     if abs(n)>100_000_000_000:raise ValueError('จำนวนเงินเกินขอบเขต')
     return n
 
 
 def day(value,mode):
-    value=value.strip()
-    if mode=='iso':parts=value.split('-');y,m,d=map(int,parts)
-    else:d,m,y=map(int,re.split(r'[/\-.]',value))
+    value=re.sub(r'\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM|น\.))?$','',value.strip(),flags=re.IGNORECASE).strip()
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}',value):
+        y,m,d=map(int,value.split('-'))
+    elif re.fullmatch(r'\d{1,2}/\d{1,2}/\d{2,4}',value):
+        d,m,y=map(int,value.split('/'))
+        if 0<=y<=99:
+            y=(2500+y) if y>=40 else (2000+y)
+    elif (named:=re.fullmatch(r'(\d{1,2})[\s\-/]+([^\d\s\-/]+)[\s\-/]+(\d{2,4})',value)):
+        d_raw,m_raw,y_raw=named.groups()
+        month=_MONTH_NAMES.get(m_raw.strip().casefold())
+        if not month:
+            raise ValueError('ไม่รู้จักชื่อเดือน')
+        d,m,y=int(d_raw),month,int(y_raw)
+        if 0<=y<=99:
+            y=(2500+y) if y>=40 else (2000+y)
+    elif mode=='iso':
+        parts=value.split('-');y,m,d=map(int,parts)
+    else:
+        d,m,y=map(int,re.split(r'[/\-.]',value))
+        if 0<=y<=99:
+            y=(2500+y) if y>=40 else (2000+y)
     if y>=2400:y-=543
     if not 1900<=y<=2200:raise ValueError('ปีต้องเป็น 4 หลัก (ค.ศ. หรือ พ.ศ.)')
     return date(y,m,d).isoformat()
 
 
-def normalized(rows,mapping,date_format,categories):
+def normalized(rows,mapping,date_format,categories,header_row=1):
     out=[];occurrences=Counter()
     for index,row in enumerate(rows):
-        item={'index':index,'line':index+2,'description':'','error':None,'category_id':None}
+        item={'index':index,'line':header_row+1+index,'description':'','error':None,'category_id':None}
         try:
             get=lambda key:row.get(mapping.get(key,''),'').strip()
             item['description']=get('description')
@@ -133,18 +145,50 @@ def duplicate(db,wid,account_id,item):
 
 
 @router.post('/columns')
-async def columns(wid:str,file:UploadFile=File(...),encoding:str=Form('utf-8-sig'),member:Membership=Depends(workspace_member)):
-    headers,rows=await read(file,encoding)
+async def columns(
+    wid:str,
+    file:UploadFile=File(...),
+    encoding:str=Form('utf-8-sig'),
+    sheet:str=Form(''),
+    header_row:int|None=Form(None),
+    pdf_password:str=Form(''),
+    member:Membership=Depends(workspace_member),
+):
+    parsed=await read(file,encoding,sheet=sheet,header_row=header_row,pdf_password=pdf_password)
+    headers,rows=parsed.headers,parsed.rows
     fields=suggested(headers)
     first=rows[0].get(fields.get('date',''),'').strip()
-    return {'columns':headers,'suggested':fields,'count':len(rows),'date_format':'iso' if re.match(r'^\d{4}-',first) else 'dmy'}
+    return {
+        'columns':headers,
+        'suggested':fields,
+        'count':len(rows),
+        'date_format':'iso' if re.match(r'^\d{4}-',first) else 'dmy',
+        'file_type':parsed.file_type,
+        'sheets':parsed.sheets,
+        'selected_sheet':parsed.selected_sheet,
+        'header_row':parsed.header_row,
+        'sample_rows':rows[:3],
+    }
 
 
 @router.post('/preview')
-async def preview(wid:str,file:UploadFile=File(...),account_id:str=Form(...),mapping:str=Form('{}'),date_format:str=Form('iso'),encoding:str=Form('utf-8-sig'),member:Membership=Depends(workspace_member),db:Session=Depends(get_db,scope='function')):
+async def preview(
+    wid:str,
+    file:UploadFile=File(...),
+    account_id:str=Form(...),
+    mapping:str=Form('{}'),
+    date_format:str=Form('iso'),
+    encoding:str=Form('utf-8-sig'),
+    sheet:str=Form(''),
+    header_row:int|None=Form(None),
+    pdf_password:str=Form(''),
+    member:Membership=Depends(workspace_member),
+    db:Session=Depends(get_db,scope='function'),
+):
     account=get_scoped(db,Account,wid,account_id)
     if account.kind!='asset':fail('เลือกรายการบัญชีเงินสำหรับ statement นี้')
-    headers,raw=await read(file,encoding)
+    parsed=await read(file,encoding,sheet=sheet,header_row=header_row,pdf_password=pdf_password)
+    headers,raw=parsed.headers,parsed.rows
     try:fields=json.loads(mapping)
     except ValueError:fail('การเลือกคอลัมน์ไม่ถูกต้อง')
     if not isinstance(fields,dict) or any(k not in ALIASES or not isinstance(v,str) or (v and v not in headers) for k,v in fields.items()):fail('เลือกคอลัมน์จากไฟล์นี้เท่านั้น')
@@ -152,7 +196,7 @@ async def preview(wid:str,file:UploadFile=File(...),account_id:str=Form(...),map
     if not fields.get('date') or not fields.get('description') or not (fields.get('amount') or fields.get('debit') or fields.get('credit')):fail('เลือกคอลัมน์วันที่ รายละเอียด และจำนวนเงิน หรือเงินเข้า/เงินออก')
     if date_format not in ('iso','dmy'):fail('รูปแบบวันที่ไม่ถูกต้อง')
     categories=db.scalars(select(Account).where(Account.workspace_id==wid,Account.kind.in_(['income','expense']))).all()
-    rows=normalized(raw,fields,date_format,categories)
+    rows=normalized(raw,fields,date_format,categories,header_row=parsed.header_row)
     fingerprints=Counter(r['digest'] for r in rows if not r.get('error'))
     for r in rows:
         if not r.get('error') and fingerprints[r['digest']]>1:r['error']='รหัสอ้างอิงซ้ำในไฟล์ กรุณาตรวจแถวนี้'

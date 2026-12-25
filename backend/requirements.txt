@@ -13,8 +13,10 @@ argon2-cffi-bindings==26.1.0
 attrs==26.1.0
 certifi==2026.7.22
 cffi==2.1.1
+charset-normalizer==3.5.3
 click==8.5.0
 cryptography==50.0.2
+et_xmlfile==2.0.0
 fastapi==0.143.0
 frozenlist==1.8.0
 greenlet==3.5.6
@@ -28,7 +30,10 @@ Mako==1.4.3
 MarkupSafe==3.0.4
 multidict==6.9.1
 opentelemetry-api==1.45.1
+openpyxl==3.1.5
 packaging==26.3
+pdfminer.six==20251230
+pdfplumber==0.11.9
 pillow==12.3.0
 pluggy==1.6.0
 propcache==0.5.4
@@ -38,6 +43,8 @@ pycparser==3.11
 pydantic==2.13.5
 pydantic_core==2.46.5
 Pygments==2.21.0
+pypdf==6.6.0
+pypdfium2==5.16.0
 pytest==9.1.1
 python-multipart==0.0.32
 redis==8.1.0

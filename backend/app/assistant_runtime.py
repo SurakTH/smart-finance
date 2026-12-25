@@ -54,6 +54,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
 
     receipt_planned = False
     capture_checked = False
+    description_checked = False
     repair_base = None
     reference_ids = caps.static_full_catalog
     repaired = False
@@ -635,6 +636,18 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                 ):
                     capture_checked = True
                     invalid(answer, dict(error='check_missing_amount', issues=[dict(field='amount', code='missing')], message='User message contains currency amounts but draft omitted amount. Include the stated amount in satang if present.'))
+                    continue
+                if (
+                    caps.draft_completion_helper and not sandbox and not description_checked and value.intent != 'chat'
+                    and value.description is None and value.transactions is None and not value.continue_draft
+                    and not job.payload.get('attachment_id')
+                    and value.amount is not None
+                    and (value.account_id is not None or value.account is not None)
+                    and (value.category_id is not None or value.category is not None)
+                    and len((job.payload.get('text', '') or '').strip()) >= 4
+                ):
+                    description_checked = True
+                    invalid(answer, dict(error='check_missing_description', issues=[dict(field='description', code='missing')], message='Draft omitted description. Provide a concise Thai description of the item/purpose from the user message.'))
                     continue
                 if caps.draft_completion_helper and not sandbox:
                     from .assistant_draft_completion import complete_draft

@@ -189,6 +189,10 @@ def continuing(db,c,user_id,data):
     if patch.get('kind') and patch['kind']!=original.get('kind'):
         for key in ('category_id','other_account_id'):
             if key not in patch:merged.pop(key,None)
+    if merged.get('kind') in ('income','expense') and 'other_account_id' not in patch:
+        merged.pop('other_account_id',None)
+    elif merged.get('kind') in ('transfer','card_payment') and 'category_id' not in patch:
+        merged.pop('category_id',None)
     return Suggestion.model_validate(merged)
 
 
@@ -343,11 +347,15 @@ def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=
             from .assistant_preferences import category_matches
             if len(category_matches(db,c.workspace_id,user_id,data.kind,data.description))>1:return ask('ความชอบที่ตั้งไว้ตรงหลายหมวดค่ะ จัดเข้าหมวดไหนคะ?','category_id')
         if not category or category.kind!=data.kind:return ask('จัดเข้าหมวดไหนคะ?','category_id')
-        if destination:return ask('รายรับรายจ่ายใช้หมวดหมู่ค่ะ ขอรายละเอียดอีกครั้งนะคะ','other_account_id')
+        if destination:
+            data=data.model_copy(update={'other_account_id':None})
+            return ask('รายรับรายจ่ายใช้หมวดหมู่ค่ะ ขอรายละเอียดอีกครั้งนะคะ','other_account_id')
     else:
         if not destination or destination.kind!=('asset' if data.kind=='transfer' else 'liability') or destination.id==wallet.id:
             return ask('ปลายทางเป็นบัญชีไหนคะ? ต้องต่างจากบัญชีต้นทางนะคะ','other_account_id')
-        if category:return ask('โอนเงินหรือจ่ายบัตรใช้บัญชีปลายทางค่ะ ขอรายละเอียดอีกครั้งนะคะ','category_id')
+        if category:
+            data=data.model_copy(update={'category_id':None})
+            return ask('โอนเงินหรือจ่ายบัตรใช้บัญชีปลายทางค่ะ ขอรายละเอียดอีกครั้งนะคะ','category_id')
     tx=TransactionInput(kind=data.kind,description=data.description,amount=data.amount,account_id=wallet.id,
         other_account_id=destination.id if destination else None,category_id=category.id if category else None,
         occurred_on=data.occurred_on or today(),idempotency_key=uuid4()).model_dump(mode='json')

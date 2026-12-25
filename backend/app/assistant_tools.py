@@ -237,6 +237,13 @@ def validate_draft(db, room, name, raw):
         if data.transactions is not None and (data.intent != 'create' or any(getattr(data, k) is not None for k in ('kind', 'description', 'amount', 'account_id', 'category_id', 'other_account_id', 'occurred_on'))):
             return dict(error='invalid_arguments', issues=[dict(field='transactions', code='invalid')], message='A transactions array is supplied. Keep separate items/prices and remove root single-item fields.')
         values = data.transactions if data.transactions is not None else [data]
+        for item in values:
+            if item.kind in ('income', 'expense') and (item.other_account_id is not None or item.other_account is not None):
+                bad_field = 'other_account_id' if item.other_account_id is not None else 'other_account'
+                return dict(error='invalid_arguments', issues=[dict(field=bad_field, code='invalid')], message='income/expense uses category, not other_account. Omit other_account/other_account_id and resubmit.')
+            if item.kind in ('transfer', 'card_payment') and (item.category_id is not None or item.category is not None):
+                bad_field = 'category_id' if item.category_id is not None else 'category'
+                return dict(error='invalid_arguments', issues=[dict(field=bad_field, code='invalid')], message='transfer/card_payment uses other_account, not category. Omit category/category_id and resubmit.')
         source = str(data.attachment_id) if data.attachment_id else None
         sources = {str(item.attachment_id) for item in [data, *values] if item.attachment_id}
         if sources:

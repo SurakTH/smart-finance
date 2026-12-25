@@ -633,3 +633,68 @@ def test_promises_partial_draft_context_aware():
     assert promises_partial_draft('กฎ 50/30/20 แบ่งจำนวนเงินเป็น 3 ส่วน', 'อธิบายกฎ 50/30/20 หน่อย') is False
 
 
+# ---------------------------------------------------------------------------
+# 9. Round 3 Fixes: State-Trap Prevention, Missing Description & Receipt Retry
+# ---------------------------------------------------------------------------
+
+def test_incompatible_other_account_blocked_and_no_followup_trap(assistant):
+    from app.assistant_tools import validate_draft
+    from app.chat_dialogue import resolve
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    with SessionLocal.begin() as db:
+        room = db.get(Conversation, cid)
+        bad_exp = json.dumps({'intent': 'create', 'kind': 'expense', 'description': 'ข้าว', 'amount': 5000, 'account_id': wallet, 'category_id': cat, 'other_account_id': wallet})
+        err1 = validate_draft(db, room, 'prepare_transaction', bad_exp)
+        assert err1 and err1['issues'][0]['field'] == 'other_account_id'
+        bad_trf = json.dumps({'intent': 'create', 'kind': 'transfer', 'description': 'โอน', 'amount': 5000, 'account_id': wallet, 'category_id': cat})
+        err2 = validate_draft(db, room, 'prepare_transaction', bad_trf)
+        assert err2 and err2['issues'][0]['field'] == 'category_id'
+        # Direct resolve() clears stale other_account_id so follow-up never loops
+        msg = resolve(db, room, u.id, bad_exp)
+        assert 'รายรับรายจ่ายใช้หมวดหมู่' in msg
+        assert 'other_account_id' not in room.capture_context['ai_followup']['draft']
+        follow = json.dumps({'intent': 'create', 'continue_draft': True, 'category_id': cat})
+        reply = resolve(db, room, u.id, follow)
+        assert 'กรุณาตรวจสอบ' in reply and '฿50.00' in reply
+    assert c.get(b + '/transaction-report').json()['total'] == 0
+
+
+def test_compact_missing_description_rechecked_once(assistant):
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    state['responses'] = [
+        tool('prepare_transaction', {'intent': 'create', 'continue_draft': False, 'kind': 'expense', 'amount': 8000, 'account_id': wallet, 'category_id': cat}),
+        tool('prepare_transaction', {'intent': 'create', 'continue_draft': False, 'kind': 'expense', 'description': 'กาแฟ', 'amount': 8000, 'account_id': wallet, 'category_id': cat}),
+    ]
+    reply = send('เมื่อกี้ซื้อกาแฟ 80 บาท จ่ายเงินสด ช่วยจดให้หน่อย')
+    assert 'กรุณาตรวจสอบ' in reply['content'] and 'กาแฟ' in reply['content'] and '฿80.00' in reply['content']
+    tool_msg = json.loads(state['calls'][1]['messages'][-1]['content'])
+    assert tool_msg['error'] == 'check_missing_description'
+    assert tool_msg['issues'] == [{'field': 'description', 'code': 'missing'}]
+
+
+def test_receipt_retry_never_downgrades_valid_partial_reading(actor, monkeypatch):
+    import time
+    from app import receipt_reader
+    from test_receipt_reader import image
+    c, w, u = actor
+    responses = [
+        json.dumps(dict(currency='THB', paid_amount=None, paid_label='จำนวนเงินที่ชำระ', gross_amount=None, subsidy_or_discount=None, fee=None, date_text='๑๘ พ.ย. ๖๙', merchant='ร้านอาหาร', kind='expense', is_receipt=True)),
+        json.dumps(dict(currency='unknown', paid_amount=None, paid_label=None, gross_amount=None, subsidy_or_discount=None, fee=None, date_text=None, merchant=None, kind='unknown', is_receipt=False)),
+    ]
+    real = httpx.Client
+    def handler(req):
+        return httpx.Response(200, json={'choices': [{'message': {'content': responses.pop(0)}}]})
+    with SessionLocal.begin() as db:
+        p = Provider(workspace_id=w, kind='ollama', model='gemma4:e4b', task='extract', supports_images=True, retries=0)
+        db.add(p)
+        db.flush()
+        job = SimpleNamespace(workspace_id=w, user_id=u.id, task='extract', payload={})
+        img_obj = SimpleNamespace(id='att-1', data=image()[1])
+        with real(transport=httpx.MockTransport(handler)) as client:
+            res = receipt_reader.read(db, job, p, client, 'http://ollama.local/v1', {}, {}, img_obj, time.monotonic() + 60)
+    assert res['document']['is_receipt'] is True
+    assert res['document']['occurred_on'] == '2026-11-18'
+    assert res['document']['paid_satang'] is None
+
+
+

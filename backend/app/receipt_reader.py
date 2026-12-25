@@ -152,9 +152,19 @@ def read(db,job,p,client,url,headers,extensions,image,deadline,caption='',_retry
     # One bounded second look for an uncertain financial document. Ordinary
     # successful reads incur no extra request; unrelated images are not forced
     # into receipts. A failed/unclear retry never replaces a valid paid amount.
+    first = dict(attachment_id=image.id, signature=signature(p, caption), document=document)
     if not _retry and document['paid_satang'] is None and reading.currency=='THB' and (reading.date_text or reading.paid_label or reading.gross_amount) and deadline-time.monotonic()>5:
-        return read(db,job,p,client,url,headers,extensions,image,deadline,caption,_retry=True)
-    return dict(attachment_id=image.id,signature=signature(p,caption),document=document)
+        try:
+            retried = read(db,job,p,client,url,headers,extensions,image,deadline,caption,_retry=True)
+        except Exception:
+            return first
+        retry_doc = retried['document']
+        if retry_doc.get('paid_satang') is not None:
+            return retried
+        if document.get('is_receipt') and (not retry_doc.get('is_receipt') or (document.get('occurred_on') and not retry_doc.get('occurred_on'))):
+            return first
+        return retried
+    return first
 
 
 def message(document,attachment_id):

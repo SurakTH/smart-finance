@@ -688,6 +688,11 @@ def test_receipt_retry_never_downgrades_valid_partial_reading(actor, monkeypatch
         p = Provider(workspace_id=w, kind='ollama', model='gemma4:e4b', task='extract', supports_images=True, retries=0)
         db.add(p)
         db.flush()
+        pid = p.id
+    # Run receipt_reader.read in a separate read session after committing Provider so
+    # PostgreSQL ai_usage.tracked_stream()'s independent billing lock on workspaces never self-deadlocks.
+    with SessionLocal() as db:
+        p = db.get(Provider, pid)
         job = SimpleNamespace(workspace_id=w, user_id=u.id, task='extract', payload={})
         img_obj = SimpleNamespace(id='att-1', data=image()[1])
         with real(transport=httpx.MockTransport(handler)) as client:

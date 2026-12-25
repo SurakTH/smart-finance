@@ -326,6 +326,12 @@ Chrome ขนาดมือถือผ่านเคสแท็กซี่:
 | `gemma4:e4b` | `thai-beta-receipts` (Chat `default` / Inbox `none`) | **29/32 (90.6%)** | 14 | **8.65** | `unreadable-date` ใน Chat ไม่ถามวันที่ |
 | `gemma4:26b` | `full` (`standard` / `default`) | **74/79 (93.7%)** | 28 | **17.22** | คำขอโมเดลลดจาก 37 → 28 และเร็วขึ้น ~4.6 วินาทีหลังแก้ normalization |
 
+### ผลรอบที่ 3 (`v0.2.1` — `pytest` **836 passed, 42 skipped, 0 failed**)
+
+- แก้ state-trap bug (`other_account_id` บน `income`/`expense` และ `category_id` บน `transfer`/`card_payment`), เพิ่ม 1-shot `check_missing_description` สำหรับร่างเดี่ยวที่ครบช่องอื่นแล้วใน `compact`, และป้องกัน `receipt_reader` retry รอบสองเขียนทับผล `is_receipt=true` หรือวันที่จากรอบแรก
+- **`gemma4:e4b` `full` (`compact` / `default`)**: **79/81 (97.5%)**, **29 requests**, `108,706` input / `8,966` output tokens, `0` timeouts, ค่ากลาง **4.61 วินาที** — ผ่านทุกงานอ่าน, คำถามต่อ, จัดอันดับ, ร่าง/แก้/ยืนยัน/replay, ยอดที่ขาด/partial draft, batch หลายรายการ, และสลิปพร้อมคุยต่อแก้หมวด (พลาดเฉพาะ 2 checks ท้ายเคสเลือกหมวดเองที่โมเดลลืม `description` ของร่าง `category_choice=ask`)
+- **`gemma4:e4b` `thai-beta-receipts` (Chat `default` / Inbox `default`)**: **28/32 (87.5%)**, `16` requests, `0` timeouts — `inbox amount: unreadable-amount` ผ่านแล้วหลังแก้ retry guard; ผลอ่านสลิปแต่ละรอบยังแกว่งตามการสุ่มของโมเดลเล็ก (ต้องตรวจก่อนยืนยันตาม flow ปกติ)
+
 - ชุด `thai-beta-receipts` สร้างจากฟอนต์ `Noto Sans Thai` และ [thai-beta-receipts.json](../scripts/fixtures/thai-beta-receipts.json) ในสภาพแวดล้อมชั่วคราว (ไม่มีภาพส่วนตัวใน repository) กรณี `unreadable-amount` ใน Chat ถามยอดถูกต้อง แต่ใน Inbox ยังไม่สร้างข้อเสนอรอตรวจเมื่ออ่านยอดไม่ได้ (ไม่มีการลงบัญชีอัตโนมัติ)
 - **ค่าที่แนะนำสำหรับ `gemma4:e4b` บนเครื่องนี้**: `harness_profile=compact`, `reasoning_effort=default` (ทั้ง Chat และ Inbox), `temperature=0.1`, `max_tokens=4096` — เร็วสุดในกลุ่มที่ทดสอบและผ่าน `clarifications` 42/42 / `v02-capabilities` 38/39 โดยไม่เจอ timeout; หากต้องการเทียบ Qwen ควรใช้ `qwen3.5:9b` รุ่น official แทนรุ่น Uncensored-Aggressive
 

@@ -63,10 +63,10 @@ flowchart LR
     Posting --> Ledger
 ```
 
-- **Financial answers have a source.** The model selects tools for totals, transactions, trends or rankings. The backend checks the workspace and filters, calculates monetary results in SQL and can render verified figures with links to records. Pagination does not determine the totals.
-- **Drafts survive follow-ups.** A partial draft can retain its amount, date and receipt while the user supplies missing details. The runtime sends bounded history and reuses repeated reads within a request. Receipt extraction sends a separate image-and-caption request, and later turns can reuse the extracted fields.
-- **Writes go through the ledger.** Only an authenticated confirmation applies a reviewed change. For a transaction, the backend checks current permissions and draft state, prevents replay and records balanced debit and credit lines atomically. Amounts are integer satang. Corrections retain the original journal and its history.
-- **Provider routing is configurable.** Use Ollama, Gemini, OpenRouter, Groq or an OpenAI-compatible endpoint. Share a connection across Chat and Extract model profiles, order fallbacks and set timeouts, retries, Thinking, temperature and output limits where supported. Provider keys are encrypted on the backend. The workspace's Cloud AI setting governs hosted model routes.
+- **Financial answers have a source.** The model selects tools for balances (current or historical `as_of`), totals, budgets, transactions, insights, trends or rankings, plus a deterministic `calculate` tool for ratios/installments/goal timelines. The backend checks the workspace and filters, computes monetary results in SQL and attaches verified Evidence Cards. `compact` mode additionally verifies explicit baht amounts in prose against SQL `facts` and `calculate` outputs (Profile-Aware Tiered Trust).
+- **Hybrid harness profiles (`auto | standard | compact`).** `standard` serves a static 8-tool catalog with immutable KV-cache-safe prefixes, parallel read calls, direct single-call vision and relaxed Tiered Trust for cloud/large models. `compact` uses a lean catalog with `load_toolkit`, sequential calls, non-duplicated JSON-schema fallback, 2-stage cached receipt OCR with non-downgrading retries, conflict-free single/batch draft normalization and small-model draft completion guards for Ollama and small local models.
+- **Interactive drafts and ledger posting.** Drafts survive follow-ups while the user supplies missing details. Web Chat renders `ChatDraftCard` with atomic confirm/cancel buttons and quick-reply chips; Telegram offers inline confirmation and clarification keyboards. Only an authenticated confirmation applies a reviewed change (including `opening` balances, cross-kind edits, `reverse` voids, `allocate_goal`, `edit_recurring` and AI Inbox actions). Amounts are integer satang. Corrections retain the original journal and its history.
+- **Provider routing is configurable.** Use Ollama, Gemini, OpenRouter, Groq or an OpenAI-compatible endpoint. Share a connection across Chat and Extract model profiles, choose a `harness_profile`, order fallbacks (with profile-matched prompts) and set timeouts, retries, Thinking, temperature and output limits where supported. Provider keys are encrypted on the backend. The workspace's Cloud AI setting governs hosted model routes.
 
 See the [architecture](docs/ARCHITECTURE.md), [assistant runtime](docs/AI_RUNTIME.md), [model settings](docs/MODEL_SETTINGS.md) and [AI Lab and settings guide](docs/AI_SETTINGS_HUB.md).
 
@@ -80,7 +80,7 @@ See the [architecture](docs/ARCHITECTURE.md), [assistant runtime](docs/AI_RUNTIM
 | Delivery | Docker Compose, Caddy or Nginx, GitHub Actions and GHCR |
 
 - **CI/CD.** The [recorded release run](docs/VERIFICATION.md#github-actions-รอบ-63) passed 1,020 backend tests and 98 desktop/mobile browser tests. It also verified backup and restore, published AMD64 and ARM64 images and deployed to an ARM64 runner. See [CI/CD](docs/CICD.md) and [Nginx](docs/NGINX.md) for installation details.
-- **Real-model evaluation.** One local Qwen 3.5 9B comparison on 29 messages improved from **75/79 to 78/79 checks**. Model requests went from 36 to 33 and provider-reported input tokens from 137,057 to 127,557 in that pair of runs. The [evaluation notes](docs/SMALL_MODELS.md#ผลลัพธ์เดียวสำหรับการเลือกหมวด) describe the setup, remaining failure and limits of the comparison.
+- **Real-model evaluation (`v0.2.1`).** Synthetic Ollama evaluations on `gemma4:e4b` (`compact`, Thinking `default`, temp `0.1`) jumped from **63/77 (81.8%) → 75/77 (97.4%)** on `full` (4.8s median, 0 timeouts), **42/42 (100%)** on `clarifications`, **38/39 (97.4%)** on `v02-capabilities`, and **30/32 (93.8%)** on synthetic Thai beta receipts. `Qwen3.5-9B-Uncensored-Aggressive` reached **80/82 (97.6%)** with output tokens down 72% (30.8K → 8.6K), and `gemma4:26b` (`standard`) reached **74/79 (93.7%)**. See [evaluation notes](docs/SMALL_MODELS.md#ปรับแต่ง-harness-v020-และผลทดสอบโมเดลจริง-25-ธันวาคม-2026) for full tables and limits.
 
 ## Scope
 
@@ -108,8 +108,8 @@ cd smart-finance
 python3 scripts/configure.py
 # Required if GHCR packages are private (use a PAT with read:packages):
 # docker login ghcr.io
-SF_IMAGE_TAG=v0.2.0 docker compose -f compose.yaml -f compose.release.yaml pull
-SF_IMAGE_TAG=v0.2.0 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait --wait-timeout 180
+SF_IMAGE_TAG=v0.2.1 docker compose -f compose.yaml -f compose.release.yaml pull
+SF_IMAGE_TAG=v0.2.1 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait --wait-timeout 180
 docker compose -f compose.yaml -f compose.release.yaml exec api python -m app.bootstrap
 ```
 

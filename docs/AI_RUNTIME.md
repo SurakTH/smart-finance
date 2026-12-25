@@ -1,20 +1,30 @@
 # โครงสร้าง AI Chat และผลการปรับปรุง
 
-## เส้นทางปัจจุบัน
+## เส้นทางปัจจุบัน (v0.2.1 — Hybrid Agent Harness)
 
-โมเดลยังเลือกงาน/เครื่องมือจากบทสนทนาเอง เครื่องมือหลักเริ่มต้นยังมี 4 ตัว หลังอ่านยอดจะมี `render_finance` เพิ่มให้เลือก dataset และ fact keys Backend ใส่ตัวเลข ชื่อบัญชี ช่วงวันที่ และทิศทางเพิ่ม/ลดให้จากหลักฐานจริง คำเกริ่นและคำแนะนำใช้ข้อความไม่มีตัวเลข ผู้ใช้คุยตามปกติ ไม่ต้องรู้ schema คำตอบ prose ของ protocol เดิมยังรองรับพร้อมตรวจ label/value และหน่วย การตรวจ prose ไม่ใช่การพิสูจน์ความหมายภาษาธรรมชาติทั้งหมด จึงแนะนำเส้นทาง renderer สำหรับคำตอบตัวเลข
+ระบบใช้ **Hybrid Harness Profile (`auto | standard | compact`)** ตามความสามารถของแต่ละ Provider (`harness_profile.py`) พร้อมการตรวจสิทธิ์ผู้ใช้/workspace และบังคับให้การเขียนข้อมูลทุกชนิดผ่าน authenticated confirmation endpoint เท่านั้น
 
-`fetch_finance` ตรวจความขัดแย้งกับวันที่ชัดเจนหนึ่งช่วงในคำถาม `purpose=answer` เป็นค่าเริ่มต้น หากต้องอ่านช่วงอื่นประกอบใช้ `purpose=context` และยังต้องอ่านช่วงคำถามก่อนสรุป ข้อมูลประกอบไม่แทน verified scope ของการคุยต่อ ไม่ผ่านเป็นคำตอบหลักเพียงอย่างเดียว และมีป้ายแยกช่วงเมื่อแสดงร่วมกัน คำถามกำกวมหรือหลายช่วงยังให้โมเดลเลือก/ถามเพิ่ม
+| ความสามารถ | `standard` (Cloud / โมเดลใหญ่) | `compact` (Ollama / โมเดลเล็ก) |
+| --- | --- | --- |
+| Tool catalog | Static 8 tools ครบชุด (`KV-cache-safe` prefix คงที่ตลอด turn) | Lean 4 tools (`prepare_transaction`, `fetch_finance`, `lookup_workspace`, `calculate`) + `load_toolkit` (`management`, `corrections`, `inbox`, `statement`, `receipt`) |
+| การเรียกเครื่องมือ | รองรับ parallel read tool calls | Sequential 1 tool ต่อรอบ (พร้อม reset `structured=false` หลัง repair ที่ไม่ใช่ HTTP 500) |
+| Vision / สลิป | Direct single-call vision เมื่อโมเดลรองรับ | 2-stage cached OCR (`receipt_reader.read`) พร้อม non-downgrading retry (ไม่ทับผล `is_receipt=true` หรือวันที่ที่อ่านได้) |
+| Numeric grounding | Tiered Trust ยืดหยุ่น + Evidence Cards จาก SQL | **Profile-Aware Tiered Trust (`strict_numbers=true`)**: ตรวจยอดเงินบาท (`บาท`/`฿`/`THB`) ใน prose เทียบกับ SQL `facts`, `verified_numbers`, ผล `calculate`, และตัวเลขในข้อความผู้ใช้ |
+| Small-model guards | ไม่เปิด guard ส่วนเกิน | `without_unsourced_amounts`, `check_missing_amount`, `check_missing_description`, `complete_draft`, และ JSON-schema fallback แบบไม่ซ้ำ schema ใน system prompt |
 
-ผลอ่านทุกชุดใน turn มี dataset ID คงที่และเก็บหลักฐานครบ Cache ใช้ filters หลัง resolve จริง รวมช่วงวัน ID บัญชี/หมวด cursor และ purpose พร้อมตรวจ actor `(user, workspace, room)` ก่อนใช้ทุกครั้ง ไม่ใช้ข้าม turn หรือสมาชิก หากอ่านชุดเดิมซ้ำจะส่งเพียง cache reference; วนซ้ำอีกจะจบด้วยผล backend ที่ตรวจแล้ว ขอบเขตใช้ร่วมกันทุก provider/retry: 6 reads, 12 model calls, deadline เดิม การเปลี่ยนข้อมูล/สิทธิ์/หยุดงานยังมี final fence ตามเดิม
+### เครื่องมือหลักและกฎความปลอดภัย
+- **อ่านและคำนวณ**: `fetch_finance` (`balances` รวม `as_of`, `summary`, `transactions`, `budgets` รายหมวด + นอกงบ, `analytics` สูงสุด 5 ปี พร้อม normalize `group_by`→`ranking`/`bucket`→`trend` และ `FetchArgumentError`, `insights`), `lookup_workspace`, `calculate` (Decimal ปลอดภัยไม่ใช้ `eval`), `reconcile_statement` (กระทบยอด CSV แบบ read-only)
+- **เตรียมร่าง (Draft-only)**: `prepare_transaction` (รวม `opening` และ conflict-free `single_item` / `normalize_batch` ที่ยัง fail-closed เมื่อขัดแย้งหรือมี `amount`/`description` ปนที่ root), `prepare_correction` (`edit` ข้ามประเภทและ `reverse`), `prepare_management_plan` (รวม `allocate_goal` และ `edit_recurring`), `prepare_inbox_action`, `render_receipt`
+- **ป้องกัน state-trap**: `validate_draft` ปฏิเสธ `other_account_id` บน `income`/`expense` และ `category_id` บน `transfer`/`card_payment` ทันที และ `resolve()`/`continuing()` ล้างฟิลด์ผิดประเภทก่อนบันทึก `ai_followup`
+- **Streaming & Protocol**: รองรับ live incremental streaming (`delta` + `reset_draft`), `stream_options` fallback ที่ทำงานจริง, SSE chunk ที่ `type` เป็น `null`/`""`, strip `<think>`/`<thought>`/`<|thought|>`, และ rebuild system prompt เมื่อ fallback ข้าม profile
+- **งบและ Concurrency**: จำกัด **6 reads / 12 model requests** ต่อ turn ภายใต้ deadline 90s; Redis `BLPOP` wakeup (`sf:wakeup`), PostgreSQL advisory lock ระดับ `room:{cid}`/`job:{id}`, Redis-backed stop signaling, 5s SSE auth cache, และ final atomic `Workspace FOR UPDATE` + `ai_epoch` + membership + stop commit fence
+- **AI Lab (`ai_sandbox.py`)**: ใช้ production `catalog_for_profile` ที่ตรงกับ profile ของ provider จริง (ไม่มี `$defs`/`$ref` ค้าง)
 
-แนบ pixels เมื่อส่งรูปใหม่ ครั้งถัดไปส่งเพียงร่างและ `receipt_source` ที่อ้าง attachment ในห้องเดิม ถ้าโมเดลต้องตรวจต้นฉบับใช้ `load_toolkit receipt`; backend ตรวจ user/workspace/room และความสามารถรับภาพอีกครั้ง ร่างบางส่วนและร่างรอยืนยันยังรักษา attachment ID/ยอด/วัน เมื่อภาพถูกโหลดใน turn หนึ่ง อาจยังส่งซ้ำระหว่าง tool rounds ภายใน turn นั้นเพื่อรักษาความต่อเนื่องของ provider ยังไม่ได้ทำ OCR cache ถาวรหรือรับรองความแท้ของสลิป
+ผลวัดขนาด payload ดู [AI_PAYLOAD_COMPARISON.md](AI_PAYLOAD_COMPARISON.md) และผลประเมินโมเดลจริงล่าสุด (`v0.2.1`) ดู [Small Models](SMALL_MODELS.md)
 
-บริบท main agent: สูงสุด 12 ข้อความ/12,000 ตัวอักษร (แต่ละข้อความสูงสุด 4,000; ข้อความล่าสุดคงไว้) พร้อมข้อความผู้ใช้เก่าที่ตัดย่อและ source IDs; เพิ่มสถานะงานเก่าจาก ChatAction สูงสุด 3 งานพร้อม source action IDs โดยไม่ส่งยอดเก่าเป็นความจริงทางการเงิน ไม่มี model call เพิ่มเพื่อสรุปและไม่ลบประวัติจริง ความจำนี้เป็น bounded extractive context และ structured outcomes ไม่ใช่ semantic memory ไม่จำกัดความยาว ความชอบส่วนบุคคลอ่านแยกตาม user/workspace
+---
 
-ชื่อ workspace, search/paging context และร่างอยู่ user/tool data role; system มีคำสั่งจาก backend ข้อมูลส่วนตัวไม่ถูกยกเป็น system authority Plain cancel หลังรายงานยกเลิกได้โดยไม่ต้องทวนใหม่ แต่ plain confirm ยังตรวจข้อความทวนล่าสุดเหมือนเดิม รหัส cancel เก่าไม่ยกเลิกร่างใหม่ และยกเลิกบางส่วนไม่เปลี่ยน ledger
-
-ผลวัดขนาด payload ดู [AI_PAYLOAD_COMPARISON.md](AI_PAYLOAD_COMPARISON.md) ชุด CI ใช้ provider จำลองเพื่อตรวจ tool contracts, ขอบเขตข้อมูล และการยืนยัน ผลประเมินโมเดลจริงแยกอยู่ใน [Small Models](SMALL_MODELS.md)
+> บันทึกด้านล่างเป็นประวัติการปรับปรุงเดือนตุลาคม 2026 — เครื่องมือเก่าอย่าง `render_finance`, `understand_request`, `interpret_request`, `respond_finance`, และ `answer_finance_summary` ถูกถอดออกแล้วใน `v0.2.0` โปรดอ้างอิงหัวข้อด้านบนสำหรับสถาปัตยกรรมปัจจุบัน
 
 ## Conversation-first agent (14 ตุลาคม 2026)
 

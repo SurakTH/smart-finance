@@ -1,5 +1,19 @@
 # Smart Finance releases
 
+## v0.2.1 — Compact Local Harness Hardening & Guardrails
+
+### Included
+
+- **Compact Profile Alignment & Protocol Fixes:** Tailored `compact` system instructions (sequential single-tool calls, `load_toolkit` guidance, exact baht reporting), added `description`/`account`/`kind` hints to `draft_schema()`, fixed the dead `stream_options` fallback in `ai_errors`, supported SSE chunks with `type: null`/empty, stripped `<thought>`/`<|thought|>` tags in visible/streaming output, allowed repairable unknown-tool handling in runtime, rebuilt system prompts when fallback switches profiles, and aligned `ai_sandbox` with the production `catalog_for_profile`.
+- **Profile-Aware Tiered Trust & Draft Guards:** Enforced currency/baht numeric verification (`strict_numbers`) in `compact` mode against SQL `facts`, verified payload numbers, `calculate` outputs, and user numbers (while keeping `standard` Tiered Trust relaxed); reset `structured` mode after non-500 repairs; normalized `group_by`/`bucket` with structured `FetchArgumentError`; accepted scoped workspace UUIDs in `named_references()`; added conflict-free `single_item` duplicate-root merging and `normalize_batch` shared metadata inheritance; added context-aware `promises_partial_draft`, 1-shot `check_missing_description` recheck, `other_account_id`/`category_id` state-trap prevention, and non-downgrading `receipt_reader` retries.
+- **Docs & Live Evaluation:** Expanded `scripts/evaluate_small_model.py` with `--harness-profile`, `--timeout`, and `--focus v02-capabilities`; documented live `v0.2.1` benchmarks (`gemma4:e4b`, `Qwen3.5-9B-Uncensored-Aggressive`, `gemma4:26b`, and synthetic Thai beta receipts); synced `README.md` and active guides in `docs/`.
+
+### Install or upgrade
+
+- No new database migration or `.env` changes compared to `v0.2.0`.
+- Prebuilt multi-arch (`linux/amd64` + `linux/arm64`) images are tagged on GHCR as `:v0.2.1`, `:0.2.1`, and `:latest` for use with `SF_IMAGE_TAG=v0.2.1 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build`.
+- Settings shows `Smart Finance v0.2.1` and the short commit SHA on CI builds.
+
 ## v0.2.0 — AI Agent Harness Overhaul
 
 ### Included

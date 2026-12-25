@@ -15,14 +15,18 @@ jobs:
     permissions:
       actions: read
       contents: write
+      packages: write
       statuses: write
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Publish release after the production pipeline succeeds
+      - uses: docker/setup-buildx-action@v3
+      - name: Assemble multi-arch GHCR images and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
           TAG_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
@@ -33,9 +37,13 @@ jobs:
             exit 1
           fi
           repo=$GITHUB_REPOSITORY
+          repo_lower="${repo,,}"
+          version="${tag#v}"
           commit=$(git rev-parse 'HEAD^{commit}')
           workflow_url="$GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID"
           notes=$(mktemp)
+          worktree_dir=''
+          registry_logged_in=0
           report() {
             gh api "repos/$repo/statuses/$commit" -f state="$1" -f context="release/$tag" \
               -f description="$2" -f target_url="$3" >/dev/null
@@ -43,6 +51,12 @@ jobs:
           cleanup() {
             result=$?
             rm -f -- "$notes"
+            if [[ -n "$worktree_dir" && -d "$worktree_dir" ]]; then
+              git worktree remove --force "$worktree_dir" >/dev/null 2>&1 || rm -rf -- "$worktree_dir"
+            fi
+            if (( registry_logged_in == 1 )); then
+              docker logout ghcr.io >/dev/null 2>&1 || true
+            fi
             if (( result != 0 )); then
               report failure 'Release blocked. Open the release workflow for details.' "$workflow_url" || true
             fi
@@ -54,7 +68,24 @@ jobs:
               exit 1
             fi
           }
-          report pending 'Waiting for the production pipeline for this commit.' "$workflow_url"
+          only_ignored_changes() {
+            local base_sha="$1"
+            if [[ "$base_sha" == "$commit" ]]; then
+              return 0
+            fi
+            git merge-base --is-ancestor "$base_sha" "$commit" || return 1
+            local changed
+            changed=$(git diff --name-only "$base_sha" "$commit")
+            [[ -n "$changed" ]] || return 0
+            while IFS= read -r file; do
+              case "$file" in
+                docs/*|*.md|.github/workflows/release.yml|LICENSE) ;;
+                *) return 1 ;;
+              esac
+            done <<< "$changed"
+            return 0
+          }
+          report pending 'Waiting for the production pipeline for this release.' "$workflow_url"
           require_main
           awk -v tag="$tag" '
             index($0, "## " tag) == 1 && (length($0) == length("## " tag) || substr($0, length("## " tag) + 1, 1) == " ") { show=1; next }
@@ -64,34 +95,114 @@ jobs:
           grep -q '[^[:space:]]' "$notes"
 
           deploy_url=''
+          image_sha=''
           for (( attempts=0; attempts<120; attempts++ )); do
-            run=$(gh api "repos/$repo/actions/workflows/pipeline.yml/runs?branch=main&head_sha=$commit&per_page=10" \
+            exact_run=$(gh api "repos/$repo/actions/workflows/pipeline.yml/runs?branch=main&head_sha=$commit&per_page=10" \
               --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0] // empty |
-                    [.id, .status, (.conclusion // "-"), .html_url] | @tsv')
-            IFS=$'\t' read -r run_id status conclusion run_url <<< "$run"
-            if [[ "$status" == completed ]]; then
-              if [[ "$conclusion" != success ]]; then
-                echo "Production pipeline ended with $conclusion: $run_url" >&2
-                exit 1
+                    [.id, .status, (.conclusion // "-"), .html_url, .head_sha] | @tsv')
+            if [[ -n "$exact_run" ]]; then
+              IFS=$'\t' read -r run_id status conclusion run_url candidate_sha <<< "$exact_run"
+              if [[ "$status" == completed ]]; then
+                if [[ "$conclusion" != success ]]; then
+                  echo "Production pipeline ended with $conclusion: $run_url" >&2
+                  exit 1
+                fi
+                healthy=$(gh api "repos/$repo/actions/runs/$run_id/jobs?per_page=100" \
+                  --jq 'any(.jobs[]; (.name == "deploy-home" or .name == "deploy") and .conclusion == "success")')
+                if [[ "$healthy" != true ]]; then
+                  echo "Production deployment did not succeed: $run_url" >&2
+                  exit 1
+                fi
+                deploy_url=$run_url
+                image_sha=$candidate_sha
+                break
+              fi
+              sleep 10
+              continue
+            fi
+
+            # No pipeline run exists for HEAD (e.g. docs/CHANGELOG/release.yml-only commit on main).
+            # Safely reuse the latest successfully deployed ancestor ONLY if diff is strictly ignored files.
+            while IFS=$'\t' read -r run_id status conclusion run_url candidate_sha; do
+              [[ -n "$run_id" ]] || continue
+              [[ "$status" == completed && "$conclusion" == success ]] || continue
+              if ! only_ignored_changes "$candidate_sha"; then
+                continue
               fi
               healthy=$(gh api "repos/$repo/actions/runs/$run_id/jobs?per_page=100" \
                 --jq 'any(.jobs[]; (.name == "deploy-home" or .name == "deploy") and .conclusion == "success")')
-              if [[ "$healthy" != true ]]; then
-                echo "Production deployment did not succeed: $run_url" >&2
-                exit 1
+              if [[ "$healthy" == true ]]; then
+                deploy_url=$run_url
+                image_sha=$candidate_sha
+                break
               fi
-              deploy_url=$run_url
+            done < <(gh api "repos/$repo/actions/workflows/pipeline.yml/runs?branch=main&per_page=20" \
+              --jq '.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch") |
+                    [.id, .status, (.conclusion // "-"), .html_url, .head_sha] | @tsv')
+            if [[ -n "$deploy_url" ]]; then
               break
             fi
             sleep 10
           done
-          if [[ -z "$deploy_url" ]]; then
+          if [[ -z "$deploy_url" || -z "$image_sha" ]]; then
             echo 'Timed out waiting for a healthy production deployment' >&2
             exit 1
           fi
 
           require_main
-          printf '\n[Verified production deployment](%s)\n' "$deploy_url" >> "$notes"
+
+          # Log in to GHCR, build any missing linux/amd64 image from exact image_sha using GHA cache,
+          # and combine linux/amd64 + linux/arm64 into multi-arch release tags.
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+          registry_logged_in=1
+          worktree_dir=$(mktemp -d)
+          git worktree add --detach "$worktree_dir" "$image_sha" >/dev/null
+
+          for service in backend web; do
+            amd64_image="ghcr.io/$repo_lower/$service:$image_sha-amd64"
+            arm64_image="ghcr.io/$repo_lower/$service:$image_sha-arm64"
+            if ! docker buildx imagetools inspect "$amd64_image" >/dev/null 2>&1; then
+              context="$worktree_dir/$service"
+              build_args=()
+              if [[ "$service" == web ]]; then
+                context="$worktree_dir/frontend"
+                build_args+=(--build-arg "NEXT_PUBLIC_BUILD_SHA=$image_sha")
+              fi
+              docker buildx build \
+                --platform linux/amd64 \
+                --provenance=false \
+                --push \
+                --cache-from "type=gha,scope=$service-amd64" \
+                --cache-to "type=gha,mode=max,scope=$service-amd64" \
+                "${build_args[@]}" \
+                -t "$amd64_image" \
+                "$context"
+            fi
+            if ! docker buildx imagetools inspect "$arm64_image" >/dev/null 2>&1; then
+              echo "Missing tested arm64 image on GHCR: $arm64_image" >&2
+              exit 1
+            fi
+            tag_args=(
+              --tag "ghcr.io/$repo_lower/$service:$tag"
+              --tag "ghcr.io/$repo_lower/$service:$version"
+            )
+            if [[ "$tag" != *-* ]]; then
+              tag_args+=(--tag "ghcr.io/$repo_lower/$service:latest")
+            fi
+            docker buildx imagetools create "${tag_args[@]}" "$amd64_image" "$arm64_image"
+            docker buildx imagetools inspect --raw "ghcr.io/$repo_lower/$service:$tag" | jq -e '
+              ([.manifests[].platform | select(.os == "linux" and .architecture != "unknown") | .architecture] | unique)
+              == ["amd64", "arm64"]' > /dev/null
+          done
+
+          {
+            printf '\n### Docker images (`linux/amd64` + `linux/arm64`)\n\n'
+            printf -- '- `ghcr.io/%s/backend:%s` (also `:%s`%s)\n' "$repo_lower" "$tag" "$version" "$([[ "$tag" != *-* ]] && printf ', `:latest`' || true)"
+            printf -- '- `ghcr.io/%s/web:%s` (also `:%s`%s)\n' "$repo_lower" "$tag" "$version" "$([[ "$tag" != *-* ]] && printf ', `:latest`' || true)"
+            printf '\n```bash\nSF_IMAGE_TAG=%s docker compose -f compose.yaml -f compose.release.yaml pull\nSF_IMAGE_TAG=%s docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait\n```\n' "$tag" "$tag"
+            printf '\n[Verified production deployment](%s) (image commit `%s`)\n' "$deploy_url" "${image_sha:0:7}"
+          } >> "$notes"
+
           release_args=(--repo "$repo" --verify-tag --title "Smart Finance $tag" --notes-file "$notes")
           if [[ "$tag" =~ ^v0\. || "$tag" == *-* ]]; then
             release_args+=(--prerelease)
@@ -100,5 +211,5 @@ jobs:
             gh release create "$tag" "${release_args[@]}"
           fi
           release_url=$(gh release view "$tag" --repo "$repo" --json url --jq '.url')
-          report success 'GitHub Release published after the production deployment passed.' "$release_url"
-          echo "Published $release_url from $commit after $deploy_url"
+          report success 'Multi-arch Docker images published and GitHub Release created.' "$release_url"
+          echo "Published $release_url from $commit (images from $image_sha) after $deploy_url"

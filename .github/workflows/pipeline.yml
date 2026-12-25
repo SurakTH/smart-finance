@@ -1,8 +1,18 @@
 name: Smart Finance
 on:
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/workflows/release.yml'
+      - 'LICENSE'
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/workflows/release.yml'
+      - 'LICENSE'
   workflow_dispatch:
     inputs:
       deploy:
@@ -19,7 +29,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      COMPOSE_FILE: compose.yaml:compose.nginx.yaml
+      COMPOSE_FILE: compose.yaml:compose.nginx.yaml:compose.release.yaml
+      BACKEND_IMAGE: smart-finance/backend:verify
+      WEB_IMAGE: smart-finance/web:verify
     steps:
       - uses: actions/checkout@v6
         with:
@@ -29,16 +41,33 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - uses: docker/setup-buildx-action@v3
       - name: Deployment helper checks
         run: |
           python3 -m unittest discover -s scripts/tests -v
           bash -n scripts/deploy.sh
       - name: Prepare ephemeral configuration
         run: python3 scripts/configure.py
-      - name: Build and start isolated app
+      - name: Build cached images and start isolated app
         env:
           SF_BUILD_SHA: ${{ github.sha }}
-        run: docker compose up -d --build --wait --wait-timeout 180
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --load \
+            --cache-from type=gha,scope=backend-amd64 \
+            --cache-to type=gha,mode=max,scope=backend-amd64 \
+            -t "$BACKEND_IMAGE" \
+            backend
+          docker buildx build \
+            --platform linux/amd64 \
+            --load \
+            --build-arg "NEXT_PUBLIC_BUILD_SHA=$SF_BUILD_SHA" \
+            --cache-from type=gha,scope=web-amd64 \
+            --cache-to type=gha,mode=max,scope=web-amd64 \
+            -t "$WEB_IMAGE" \
+            frontend
+          docker compose up -d --no-build --wait --wait-timeout 180
       - name: PostgreSQL tests and migration checks
         run: python3 scripts/test_docker.py
       - name: Frontend typecheck
@@ -74,31 +103,26 @@ jobs:
   build-images:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: verify
-    strategy:
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ (vars.LOCAL_DEPLOY_ARCH == 'amd64' || vars.LOCAL_DEPLOY_ARCH == 'x64') && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 20
     permissions:
       contents: read
       packages: write
+    env:
+      ARCH: ${{ (vars.LOCAL_DEPLOY_ARCH == 'amd64' || vars.LOCAL_DEPLOY_ARCH == 'x64') && 'amd64' || 'arm64' }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
       - name: Log in to GitHub Container Registry
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REGISTRY_USER: ${{ github.actor }}
         run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
-      - name: Build and push native images
+      - name: Build and push target architecture images with GHA cache
         env:
           REPOSITORY: ${{ github.repository }}
-          ARCH: ${{ matrix.arch }}
         run: |
           repo="${REPOSITORY,,}"
           for service in backend web; do
@@ -109,8 +133,15 @@ jobs:
               build_args+=(--build-arg "NEXT_PUBLIC_BUILD_SHA=$GITHUB_SHA")
             fi
             image="ghcr.io/$repo/$service:$GITHUB_SHA-$ARCH"
-            docker build --platform "linux/$ARCH" "${build_args[@]}" -t "$image" "$context"
-            docker push "$image"
+            docker buildx build \
+              --platform "linux/$ARCH" \
+              --provenance=false \
+              --push \
+              --cache-from "type=gha,scope=$service-$ARCH" \
+              --cache-to "type=gha,mode=max,scope=$service-$ARCH" \
+              "${build_args[@]}" \
+              -t "$image" \
+              "$context"
           done
       - name: Remove registry session
         if: always()
@@ -121,6 +152,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       packages: write
+    env:
+      ARCH: ${{ (vars.LOCAL_DEPLOY_ARCH == 'amd64' || vars.LOCAL_DEPLOY_ARCH == 'x64') && 'amd64' || 'arm64' }}
     outputs:
       backend: ${{ steps.images.outputs.backend }}
       web: ${{ steps.images.outputs.web }}
@@ -130,7 +163,7 @@ jobs:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REGISTRY_USER: ${{ github.actor }}
         run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
-      - name: Publish multi-platform release images
+      - name: Publish commit-pinned deployment images
         id: images
         env:
           REPOSITORY: ${{ github.repository }}
@@ -138,10 +171,8 @@ jobs:
           repo="${REPOSITORY,,}"
           for service in backend web; do
             image="ghcr.io/$repo/$service:$GITHUB_SHA"
-            docker buildx imagetools create --tag "$image" "$image-amd64" "$image-arm64"
-            docker buildx imagetools inspect --raw "$image" | jq -e '
-              ([.manifests[].platform | select(.os == "linux") | .architecture] | unique)
-              == ["amd64", "arm64"]' > /dev/null
+            docker buildx imagetools create --tag "$image" "$image-$ARCH"
+            docker buildx imagetools inspect "$image" > /dev/null
             echo "$service=$image" >> "$GITHUB_OUTPUT"
           done
       - name: Remove registry session

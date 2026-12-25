@@ -439,18 +439,26 @@ export default function Finance() {
   const hasPendingJobs = jobs.some((j) => j.status === "pending");
   const hasLiveDraft = Boolean(liveDraft);
   useEffect(() => {
-    // Eliminate permanent 2.5s idle polling when SSE is healthy!
-    // Only poll when jobs or an unconfirmed live draft are active without a healthy SSE stream, or on /inbox.
-    const needsChatFallback = path === "/assistant" && Boolean(cid) && (hasPendingJobs || hasLiveDraft) && !streamConnected;
+    // If a fast BLPOP worker finished before EventSource connected (e.g. brand-new room),
+    // immediately reconcile once SSE reports ready so the UI never misses an early `done` event.
+    if (path === "/assistant" && cid && streamConnected && hasPendingJobs) {
+      void Promise.all([loadChat(cid), refresh()]).catch(() => {});
+    }
+  }, [path, cid, streamConnected, hasPendingJobs, refresh]);
+  useEffect(() => {
+    // Eliminate permanent 2.5s idle polling when no jobs are active!
+    // Poll only while jobs/drafts are actively running (2.5s without SSE, 4s safety net with SSE), or on /inbox.
+    const needsChatPoll = path === "/assistant" && Boolean(cid) && (hasPendingJobs || (hasLiveDraft && !streamConnected));
     const needsOtherPoll = (path !== "/assistant" && hasPendingJobs) || path === "/inbox";
-    if (!needsChatFallback && !needsOtherPoll) return;
+    if (!needsChatPoll && !needsOtherPoll) return;
     let cancelled = false;
+    const interval = path === "/inbox" && !hasPendingJobs ? 10000 : (streamConnected && path === "/assistant" ? 4000 : 2500);
     const timer = setInterval(async () => {
       try {
         await refresh();
         if (cid && path === "/assistant" && !cancelled) await loadChat(cid);
       } catch {}
-    }, path === "/inbox" && !hasPendingJobs ? 10000 : 2500);
+    }, interval);
     return () => { cancelled = true; clearInterval(timer); };
   }, [hasPendingJobs, hasLiveDraft, streamConnected, refresh, cid, base, path, focusMessage]);
   async function run(action: () => Promise<void>) {
@@ -537,8 +545,7 @@ export default function Finance() {
       if (chatInput.current) chatInput.current.style.height = "";
       followBottom.current=true;selectedCid.current=room;
       liveContext.current=wid+room;
-      await loadChat(room,room!==cid);
-      await refresh();
+      await Promise.all([loadChat(room,room!==cid), refresh()]);
     });
   }
   async function captureInbox(text:string,file:File|null) {

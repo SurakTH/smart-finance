@@ -90,6 +90,8 @@ Smart Finance supports THB. Receipt extraction can misread fields and cannot ver
 
 Requires Git, Python 3 and Docker with Compose v2.24.4 or newer. Clone with an account that has access if the repository is private.
 
+### Option A: Build from source (development / local customization)
+
 ```bash
 git clone https://github.com/SurakTH/smart-finance.git
 cd smart-finance
@@ -97,6 +99,21 @@ python3 scripts/configure.py
 docker compose up -d --build --wait --wait-timeout 180
 docker compose exec api python -m app.bootstrap
 ```
+
+### Option B: Prebuilt multi-arch GHCR images (`amd64` + `arm64`, no local build)
+
+```bash
+git clone https://github.com/SurakTH/smart-finance.git
+cd smart-finance
+python3 scripts/configure.py
+# Required if GHCR packages are private (use a PAT with read:packages):
+# docker login ghcr.io
+SF_IMAGE_TAG=v0.2.0 docker compose -f compose.yaml -f compose.release.yaml pull
+SF_IMAGE_TAG=v0.2.0 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait --wait-timeout 180
+docker compose -f compose.yaml -f compose.release.yaml exec api python -m app.bootstrap
+```
+
+Omit `SF_IMAGE_TAG` (or set it in `.env`) to track the latest published release (`:latest`). The `migrate` service automatically runs `alembic upgrade head` before `api` and `worker` start.
 
 Open [localhost:8080](http://localhost:8080) and sign in with the account you created during setup. To configure full AI behavior, go to **บริการทั้งหมด → ศูนย์ตั้งค่า AI**, add a connection and select a Chat model that supports tools. Enable image support for a vision-capable Chat model or configure a separate Extract profile for AI Inbox.
 

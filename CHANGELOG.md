@@ -12,7 +12,8 @@
 
 ### Install or upgrade
 
-- Follow the [deployment guide](docs/CICD.md). The additive `harness_profile` migration adds `providers.harness_profile` (default `'auto'`). Back up PostgreSQL and preserve `.env` (especially `ENCRYPTION_KEY`) before upgrading.
+- Follow the [deployment guide](docs/CICD.md). The additive `harness_profile` migration adds `providers.harness_profile` (default `'auto'`) and runs automatically via the `migrate` Compose service on startup. Back up PostgreSQL and preserve `.env` (especially `ENCRYPTION_KEY`) before upgrading.
+- Prebuilt multi-arch (`linux/amd64` + `linux/arm64`) images are tagged on GHCR as `:v0.2.0`, `:0.2.0`, and `:latest` for use with `SF_IMAGE_TAG=v0.2.0 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build`. Automated production deploys continue to pin exact commit-SHA images.
 - Verify that API and web images use the same tested commit. Settings shows `Smart Finance v0.2.0` and the short commit SHA on CI builds.
 
 ## v0.1.0 — Self-hosted beta

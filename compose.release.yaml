@@ -1,12 +1,14 @@
-# Prebuilt images from the tested commit. Never build on the production host.
+# Prebuilt multi-arch images from GHCR (amd64 + arm64). Never build on the production host.
+# Automated deploys pin BACKEND_IMAGE and WEB_IMAGE to the exact tested commit SHA;
+# manual prebuilt runs can set SF_IMAGE_TAG (e.g. SF_IMAGE_TAG=v0.2.0, defaults to latest).
 services:
   api:
-    image: ${BACKEND_IMAGE:?set BACKEND_IMAGE}
+    image: ${BACKEND_IMAGE:-ghcr.io/surakth/smart-finance/backend:${SF_IMAGE_TAG:-latest}}
   worker:
-    image: ${BACKEND_IMAGE:?set BACKEND_IMAGE}
+    image: ${BACKEND_IMAGE:-ghcr.io/surakth/smart-finance/backend:${SF_IMAGE_TAG:-latest}}
   migrate:
-    image: ${BACKEND_IMAGE:?set BACKEND_IMAGE}
+    image: ${BACKEND_IMAGE:-ghcr.io/surakth/smart-finance/backend:${SF_IMAGE_TAG:-latest}}
   telegram:
-    image: ${BACKEND_IMAGE:?set BACKEND_IMAGE}
+    image: ${BACKEND_IMAGE:-ghcr.io/surakth/smart-finance/backend:${SF_IMAGE_TAG:-latest}}
   web:
-    image: ${WEB_IMAGE:?set WEB_IMAGE}
+    image: ${WEB_IMAGE:-ghcr.io/surakth/smart-finance/web:${SF_IMAGE_TAG:-latest}}

@@ -15,14 +15,16 @@ jobs:
     permissions:
       actions: read
       contents: write
+      packages: write
       statuses: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Publish release after the production pipeline succeeds
+      - name: Tag multi-arch GHCR images and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
           TAG_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
@@ -33,9 +35,12 @@ jobs:
             exit 1
           fi
           repo=$GITHUB_REPOSITORY
+          repo_lower="${repo,,}"
+          version="${tag#v}"
           commit=$(git rev-parse 'HEAD^{commit}')
           workflow_url="$GITHUB_SERVER_URL/$repo/actions/runs/$GITHUB_RUN_ID"
           notes=$(mktemp)
+          registry_logged_in=0
           report() {
             gh api "repos/$repo/statuses/$commit" -f state="$1" -f context="release/$tag" \
               -f description="$2" -f target_url="$3" >/dev/null
@@ -43,6 +48,9 @@ jobs:
           cleanup() {
             result=$?
             rm -f -- "$notes"
+            if (( registry_logged_in == 1 )); then
+              docker logout ghcr.io >/dev/null 2>&1 || true
+            fi
             if (( result != 0 )); then
               report failure 'Release blocked. Open the release workflow for details.' "$workflow_url" || true
             fi
@@ -91,7 +99,33 @@ jobs:
           fi
 
           require_main
-          printf '\n[Verified production deployment](%s)\n' "$deploy_url" >> "$notes"
+
+          # Re-tag the exact tested multi-arch images on GHCR without rebuilding.
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
+          registry_logged_in=1
+          for service in backend web; do
+            source_image="ghcr.io/$repo_lower/$service:$commit"
+            tag_args=(
+              --tag "ghcr.io/$repo_lower/$service:$tag"
+              --tag "ghcr.io/$repo_lower/$service:$version"
+            )
+            if [[ "$tag" != *-* ]]; then
+              tag_args+=(--tag "ghcr.io/$repo_lower/$service:latest")
+            fi
+            docker buildx imagetools create "${tag_args[@]}" "$source_image"
+            docker buildx imagetools inspect --raw "ghcr.io/$repo_lower/$service:$tag" | jq -e '
+              ([.manifests[].platform | select(.os == "linux") | .architecture] | unique)
+              == ["amd64", "arm64"]' > /dev/null
+          done
+
+          {
+            printf '\n### Docker images (`linux/amd64` + `linux/arm64`)\n\n'
+            printf -- '- `ghcr.io/%s/backend:%s` (also `:%s`%s)\n' "$repo_lower" "$tag" "$version" "$([[ "$tag" != *-* ]] && printf ', `:latest`' || true)"
+            printf -- '- `ghcr.io/%s/web:%s` (also `:%s`%s)\n' "$repo_lower" "$tag" "$version" "$([[ "$tag" != *-* ]] && printf ', `:latest`' || true)"
+            printf '\n```bash\nSF_IMAGE_TAG=%s docker compose -f compose.yaml -f compose.release.yaml pull\nSF_IMAGE_TAG=%s docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait\n```\n' "$tag" "$tag"
+            printf '\n[Verified production deployment](%s)\n' "$deploy_url"
+          } >> "$notes"
+
           release_args=(--repo "$repo" --verify-tag --title "Smart Finance $tag" --notes-file "$notes")
           if [[ "$tag" =~ ^v0\. || "$tag" == *-* ]]; then
             release_args+=(--prerelease)
@@ -100,5 +134,5 @@ jobs:
             gh release create "$tag" "${release_args[@]}"
           fi
           release_url=$(gh release view "$tag" --repo "$repo" --json url --jq '.url')
-          report success 'GitHub Release published after the production deployment passed.' "$release_url"
+          report success 'Multi-arch Docker images tagged and GitHub Release published.' "$release_url"
           echo "Published $release_url from $commit after $deploy_url"

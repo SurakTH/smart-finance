@@ -8,9 +8,21 @@ from .models import Conversation, Message, Job, TelegramDelivery, TelegramLink, 
 
 # Pending jobs stay silent; the durable outbox sends the actual AI reply.
 ACK = ''
+# In-process coordination set: delivery_loop skips jobs actively owned by _watch_job_stream.
+ACTIVE_STREAM_JOBS: set[str] = set()
 
 
 def submit(db, telegram_id, message_id, text, data=None):
+    return submit_with_job(db, telegram_id, message_id, text, data)[0]
+
+
+def submit_with_job(db, telegram_id, message_id, text, data=None):
+    """Submit a Telegram text/image message.
+
+    Returns ``(reply_text, job_meta_or_none)``. ``job_meta`` is populated only
+    when a new background AI job was enqueued (so ``bot.py`` can attach a live
+    typing/streaming placeholder without altering the durable outbox).
+    """
     from .bot import linked
     from .main import enqueue, store_image
     from .chat_actions import handle, begin_request, bind_review
@@ -19,7 +31,7 @@ def submit(db, telegram_id, message_id, text, data=None):
     from .chat_dialogue import available
     link = linked(db, telegram_id)
     if not link:
-        return 'กรุณาเชื่อมต่อจากเว็บก่อน'
+        return 'กรุณาเชื่อมต่อจากเว็บก่อน', None
     prefix = f'telegram:{telegram_id}:{link.user_id}:{link.workspace_id}:'
     cid = link.conversation_id or str(uuid5(NAMESPACE_URL, prefix + 'room'))
     input_id = str(uuid5(NAMESPACE_URL, prefix + str(message_id) + ':input'))
@@ -29,8 +41,8 @@ def submit(db, telegram_id, message_id, text, data=None):
         room = db.get(Conversation, cid)
         if room and room.workspace_id == link.workspace_id and room.user_id == link.user_id and previous.conversation_id == room.id and previous.workspace_id == room.workspace_id and previous.role == 'assistant' and not expired(db, room):
             queue_message(db, link, room, previous)
-            return previous.content
-        return ACK
+            return previous.content, None
+        return ACK, None
     c = db.get(Conversation, cid)
     if c and (c.workspace_id != link.workspace_id or c.user_id != link.user_id):
         c = None
@@ -45,11 +57,11 @@ def submit(db, telegram_id, message_id, text, data=None):
         db.flush()
     link.conversation_id = c.id
     if len(text) > 4000:
-        return queue_body(db, link, c, reply_id, 'ข้อความยาวเกิน 4,000 ตัวอักษร กรุณาแบ่งส่งนะคะ')
+        return queue_body(db, link, c, reply_id, 'ข้อความยาวเกิน 4,000 ตัวอักษร กรุณาแบ่งส่งนะคะ'), None
     if not data and re.fullmatch(r'/(?:new|reset)(?:@[A-Za-z0-9_]+)?', text.strip(), re.I):
-        return reset(db, link, c, message_id, input_id, reply_id, text)
+        return reset(db, link, c, message_id, input_id, reply_id, text), None
     if db.get(Message, input_id):
-        return ACK
+        return ACK, None
     c.updated_at = now()
     image = store_image(db, link.workspace_id, data)[0] if data else None
     db.add(Message(id=input_id, workspace_id=c.workspace_id, conversation_id=c.id, role='user', content=text, attachment_id=image.id if image else None, created_at=message_time(db, c.workspace_id, c.id)))
@@ -67,7 +79,7 @@ def submit(db, telegram_id, message_id, text, data=None):
             ).limit(1)
         ) if review_id else None
         if waiting:
-            return queue_body(db, link, c, reply_id, 'ยังส่งข้อความทวนล่าสุดให้ไม่ครบค่ะ ยังไม่บันทึก รอข้อความทวนก่อน แล้วพิมพ์ ยืนยัน อีกครั้งนะคะ')
+            return queue_body(db, link, c, reply_id, 'ยังส่งข้อความทวนล่าสุดให้ไม่ครบค่ะ ยังไม่บันทึก รอข้อความทวนก่อน แล้วพิมพ์ ยืนยัน อีกครั้งนะคะ'), None
     recovery = None if image else recovery_request(db, c, link.user_id, text)
     if recovery and not available(db, c):
         recovery = None
@@ -78,7 +90,7 @@ def submit(db, telegram_id, message_id, text, data=None):
         db.flush()
         bind_review(db, c, link.user_id, message)
         queue_message(db, link, c, message)
-        return reply
+        return reply, None
     begin_request(db, c, link.user_id)
     job = enqueue(
         db, c.workspace_id, link.user_id, 'chat',
@@ -93,7 +105,13 @@ def submit(db, telegram_id, message_id, text, data=None):
     )
     db.add(TelegramDelivery(id=job.id, job_id=job.id, workspace_id=c.workspace_id, conversation_id=c.id, user_id=link.user_id, telegram_id=str(telegram_id)))
     db.flush()
-    return ACK
+    meta = {
+        'job_id': job.id,
+        'workspace_id': c.workspace_id,
+        'conversation_id': c.id,
+        'has_image': bool(image),
+    }
+    return ACK, meta
 
 
 def resolve_callback(db, telegram_id, callback_id, data):
@@ -125,7 +143,32 @@ def resolve_callback(db, telegram_id, callback_id, data):
                 if 0 <= idx < len(opts):
                     return submit(db, telegram_id, f'cb:{callback_id}', opts[idx].name)
         return 'ตัวเลือกนี้หมดอายุหรือเปลี่ยนไปแล้วค่ะ'
+    if (data or '').startswith('cb:stop:'):
+        from .telegram_commands import stop_active_job
+        job_id = (data or '')[len('cb:stop:'):].strip() or None
+        _, msg = stop_active_job(db, link, job_id=job_id)
+        return msg
     return ''
+
+
+def reset_room_silent(db, link):
+    """Retire pending drafts/jobs/deliveries in the current room without creating a ghost room."""
+    from .models import ChatGeneration
+    if link.conversation_id:
+        old = db.get(Conversation, link.conversation_id)
+        if old and old.workspace_id == link.workspace_id and old.user_id == link.user_id:
+            old.capture_context = {'telegram_reset': str(now())}
+            for action in db.scalars(select(ChatAction).where(ChatAction.workspace_id == old.workspace_id, ChatAction.conversation_id == old.id, ChatAction.user_id == link.user_id, ChatAction.status == 'pending')):
+                action.status = 'cancelled'
+            for job in db.scalars(select(Job).where(Job.workspace_id == old.workspace_id, Job.user_id == link.user_id, Job.status == 'pending', Job.payload['conversation_id'].as_string() == old.id)):
+                control = db.get(ChatGeneration, job.id)
+                if control:
+                    control.stop_requested = True
+                job.status = 'cancelled'
+            for delivery in db.scalars(select(TelegramDelivery).where(TelegramDelivery.workspace_id == old.workspace_id, TelegramDelivery.conversation_id == old.id, TelegramDelivery.user_id == link.user_id, TelegramDelivery.status == 'pending')):
+                delivery.status = 'cancelled'
+    link.conversation_id = None
+    db.flush()
 
 
 def reset(db, link, old, message_id, input_id, reply_id, text):
@@ -203,51 +246,65 @@ def _buttons_for_reply(db, room, row):
     return None
 
 
-def claim():
-    """Lease only committed terminal results. Recheck recipient permissions each part."""
+def _resolve_delivery_payload(db, row):
+    """Verify recipient authorization and resolve terminal message body & parts."""
     from .ai_errors import message as error_message
     from .chat_privacy import expired
+    from .telegram_format import split_plain_chunks
+    job = db.get(Job, row.job_id) if row.job_id else None
+    room = db.get(Conversation, row.conversation_id)
+    link = db.get(TelegramLink, row.telegram_id)
+    ws = db.get(Workspace, row.workspace_id)
+    if not (
+        ws and ws.archived_at is None and room and room.workspace_id == row.workspace_id
+        and room.user_id == row.user_id and not expired(db, room)
+        and (not row.job_id or (job and job.workspace_id == row.workspace_id and job.user_id == row.user_id))
+        and link and link.workspace_id == row.workspace_id and link.user_id == row.user_id
+        and (not link.conversation_id or link.conversation_id == room.id)
+        and db.get(Membership, (row.user_id, row.workspace_id))
+    ):
+        row.status = 'cancelled'
+        return None
+    if not job and row.body is not None:
+        body = row.body
+    elif not job or job.status == 'done':
+        reply = db.get(Message, row.reply_message_id) if row.reply_message_id else None
+        if not (reply and reply.role == 'assistant' and reply.workspace_id == row.workspace_id and reply.conversation_id == row.conversation_id):
+            row.status = 'cancelled'
+            return None
+        body = reply.content
+    elif job.status == 'failed':
+        body = error_message(job.error)
+    else:
+        body = 'คำขอก่อนหน้าหยุดแล้วค่ะ คุณส่งรายละเอียดล่าสุดมาได้เลย ยังไม่ได้บันทึกจากคำขอที่หยุดนี้ค่ะ'
+    parts = split_plain_chunks(body, limit=3500) or ['ยังไม่มีคำตอบค่ะ ลองส่งใหม่อีกครั้งนะคะ']
+    return room, parts
+
+
+def claim(exclude_job_ids=None):
+    """Lease only committed terminal results. Recheck recipient permissions each part."""
+    excluded = tuple(ACTIVE_STREAM_JOBS if exclude_job_ids is None else exclude_job_ids)
     with SessionLocal.begin() as db:
+        conditions = [
+            TelegramDelivery.status == 'pending',
+            TelegramDelivery.next_attempt <= now(),
+            ((TelegramDelivery.job_id.is_(None)) | Job.status.in_(['done', 'failed', 'cancelled'])),
+        ]
+        if excluded:
+            conditions.append((TelegramDelivery.job_id.is_(None)) | (~TelegramDelivery.job_id.in_(excluded)))
         rows = db.scalars(
             select(TelegramDelivery)
             .outerjoin(Job, Job.id == TelegramDelivery.job_id)
-            .where(
-                TelegramDelivery.status == 'pending',
-                TelegramDelivery.next_attempt <= now(),
-                ((TelegramDelivery.job_id.is_(None)) | Job.status.in_(['done', 'failed', 'cancelled'])),
-            )
+            .where(*conditions)
             .order_by(TelegramDelivery.created_at, TelegramDelivery.id)
             .with_for_update(skip_locked=True, of=TelegramDelivery)
             .limit(20)
         ).all()
         for row in rows:
-            job = db.get(Job, row.job_id) if row.job_id else None
-            room = db.get(Conversation, row.conversation_id)
-            link = db.get(TelegramLink, row.telegram_id)
-            ws = db.get(Workspace, row.workspace_id)
-            if not (
-                ws and ws.archived_at is None and room and room.workspace_id == row.workspace_id
-                and room.user_id == row.user_id and not expired(db, room)
-                and (not row.job_id or (job and job.workspace_id == row.workspace_id and job.user_id == row.user_id))
-                and link and link.workspace_id == row.workspace_id and link.user_id == row.user_id
-                and (not link.conversation_id or link.conversation_id == room.id)
-                and db.get(Membership, (row.user_id, row.workspace_id))
-            ):
-                row.status = 'cancelled'
+            resolved = _resolve_delivery_payload(db, row)
+            if not resolved:
                 continue
-            if not job and row.body is not None:
-                body = row.body
-            elif not job or job.status == 'done':
-                reply = db.get(Message, row.reply_message_id) if row.reply_message_id else None
-                if not (reply and reply.role == 'assistant' and reply.workspace_id == row.workspace_id and reply.conversation_id == row.conversation_id):
-                    row.status = 'cancelled'
-                    continue
-                body = reply.content
-            elif job.status == 'failed':
-                body = error_message(job.error)
-            else:
-                body = 'คำขอก่อนหน้าหยุดแล้วค่ะ คุณส่งรายละเอียดล่าสุดมาได้เลย ยังไม่ได้บันทึกจากคำขอที่หยุดนี้ค่ะ'
-            parts = [body[i:i + 3500] for i in range(0, len(body), 3500)] or ['ยังไม่มีคำตอบค่ะ ลองส่งใหม่อีกครั้งนะคะ']
+            room, parts = resolved
             if row.part >= len(parts):
                 row.status = 'sent'
                 continue
@@ -256,6 +313,60 @@ def claim():
             row.next_attempt = now() + 120
             return row.id, int(row.telegram_id), row.part, parts[row.part], len(parts), buttons
     return None
+
+
+def claim_for_job(job_id):
+    """Lease a specific terminal job delivery for live-stream final edit (prevents double send)."""
+    with SessionLocal.begin() as db:
+        row = db.scalar(
+            select(TelegramDelivery)
+            .join(Job, Job.id == TelegramDelivery.job_id)
+            .where(
+                TelegramDelivery.job_id == job_id,
+                TelegramDelivery.status == 'pending',
+                Job.status.in_(['done', 'failed', 'cancelled']),
+            )
+            .with_for_update(skip_locked=True, of=TelegramDelivery)
+        )
+        if not row:
+            return None
+        resolved = _resolve_delivery_payload(db, row)
+        if not resolved:
+            return None
+        room, parts = resolved
+        buttons = _buttons_for_reply(db, room, row)
+        row.attempts += 1
+        row.next_attempt = now() + 120
+        return row.id, int(row.telegram_id), parts, buttons
+
+
+def mark_delivered_all(jid, total):
+    """Mark all parts delivered after the live-stream watcher sends/edits the full reply."""
+    with SessionLocal.begin() as db:
+        row = db.scalar(select(TelegramDelivery).where(TelegramDelivery.id == jid).with_for_update())
+        if not row or row.status != 'pending':
+            return
+        row.part = total
+        row.attempts = 0
+        row.next_attempt = now()
+        row.status = 'sent'
+
+
+def build_inline_markup(buttons):
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    if not buttons:
+        return None
+    rows = []
+    for row in buttons:
+        built = []
+        for b in row:
+            if b.get('url'):
+                built.append(InlineKeyboardButton(text=b['text'], url=b['url']))
+            else:
+                built.append(InlineKeyboardButton(text=b['text'], callback_data=b['callback_data']))
+        if built:
+            rows.append(built)
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 def completed(jid, part, total, failure=False, permanent=False, delay=10):
@@ -275,8 +386,9 @@ def completed(jid, part, total, failure=False, permanent=False, delay=10):
 
 
 async def deliver_once(bot):
-    from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
-    from aiogram.types import LinkPreviewOptions, InlineKeyboardMarkup, InlineKeyboardButton
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+    from aiogram.types import LinkPreviewOptions
+    from .telegram_format import render_html_chunk
     item = await asyncio.to_thread(claim)
     if not item:
         return False
@@ -285,16 +397,17 @@ async def deliver_once(bot):
     else:
         jid, tid, part, body, total = item
         buttons = None
-    markup = (
-        InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=b['text'], callback_data=b['callback_data']) for b in row] for row in buttons])
-        if buttons
-        else None
-    )
+    markup = build_inline_markup(buttons)
+    html_body = render_html_chunk(body, strip_alt_code=bool(buttons))
     try:
-        kwargs = dict(parse_mode=None, request_timeout=60, link_preview_options=LinkPreviewOptions(is_disabled=True))
+        kwargs = dict(parse_mode='HTML', request_timeout=60, link_preview_options=LinkPreviewOptions(is_disabled=True))
         if markup is not None:
             kwargs['reply_markup'] = markup
-        await bot.send_message(tid, body, **kwargs)
+        try:
+            await bot.send_message(tid, html_body, **kwargs)
+        except TelegramBadRequest:
+            fallback_kwargs = {**kwargs, 'parse_mode': None}
+            await bot.send_message(tid, body, **fallback_kwargs)
     except TelegramForbiddenError:
         await asyncio.to_thread(completed, jid, part, total, True, True)
     except TelegramRetryAfter as exc:

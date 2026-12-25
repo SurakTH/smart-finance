@@ -301,7 +301,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
 
         # --- PROSE FINALIZATION & TIERED TRUST GUARDRAILS ---
         if not answer.tool_name:
-            partial_promise = not sandbox and promises_partial_draft(answer.content)
+            partial_promise = not sandbox and promises_partial_draft(answer.content, job.payload.get('text', ''))
             if claims_review(answer.content) or partial_promise:
                 if repaired:
                     return AssistantReply(UNPREPARED)

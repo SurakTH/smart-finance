@@ -107,6 +107,9 @@ def draft_schema():
             props['account']['description'] = 'Exact wallet name from workspace_reference_names (NOT UUID).'
         if 'transactions' in props:
             props['transactions']['description'] = 'Separate purchases (up to 10): [{description,amount,...}]. Omit root single-item fields.'
+            item_props = props['transactions'].get('items', {}).get('properties', {})
+            if 'kind' in item_props:
+                item_props['kind']['description'] = 'Required per item: expense, income, transfer, card_payment, or opening.'
         if 'category' in props:
             props['category']['description'] = 'Existing category name. Omit when category_choice=ask or kind=opening/transfer/card_payment.'
         if 'continue_draft' in props:
@@ -222,7 +225,7 @@ def validate_draft(db, room, name, raw):
         return dict(error='invalid_arguments', issues=issues(error), message='แก้ช่องที่ระบุตาม schema แล้วส่งร่างใหม่ จำนวนเป็นจำนวนเต็มสตางค์ ไม่ต้องให้ผู้ใช้กรอก JSON')
     values = []
     if name == 'prepare_transaction':
-        from .chat_dialogue import single_item
+        from .chat_dialogue import single_item, normalize_batch
         data = single_item(data)
         if data.continue_draft:
             from .chat_dialogue import continuing
@@ -230,6 +233,7 @@ def validate_draft(db, room, name, raw):
                 data = continuing(db, room, room.user_id, data)
             except ValueError:
                 return dict(error='invalid_continuation', issues=[dict(field='continue_draft', code='invalid')], message='No unconfirmed draft exists in this room. Set continue_draft=false for a new entry, or use prepare_correction for a saved entry.')
+        data = normalize_batch(data)
         if data.transactions is not None and (data.intent != 'create' or any(getattr(data, k) is not None for k in ('kind', 'description', 'amount', 'account_id', 'category_id', 'other_account_id', 'occurred_on'))):
             return dict(error='invalid_arguments', issues=[dict(field='transactions', code='invalid')], message='A transactions array is supplied. Keep separate items/prices and remove root single-item fields.')
         values = data.transactions if data.transactions is not None else [data]

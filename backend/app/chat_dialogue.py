@@ -35,17 +35,72 @@ class Suggestion(TransactionSuggestion):
     continue_draft: bool = False
 
 
-def single_item(data,attachment_id=None):
-    """Canonicalize an unambiguous one-item shape BEFORE applying a patch."""
-    if data.intent!='create' or data.transactions is None or len(data.transactions)!=1:return data
-    item=data.transactions[0]
-    fields=set(TransactionSuggestion.model_fields)-{'intent','attachment_id','reply','category_choice'}
-    source=str(data.attachment_id) if data.attachment_id else attachment_id or (str(item.attachment_id) if item.attachment_id else None)
-    if item.intent!='create' or any(getattr(data,key) is not None for key in fields) or (item.attachment_id and str(item.attachment_id)!=source):return data
-    value={**item.model_dump(mode='json',exclude_unset=True),'intent':'create','continue_draft':data.continue_draft}
-    if data.category_choice=='ask':value['category_choice']='ask'
-    if source is not None:value['attachment_id']=source
+_SHARED_BATCH_FIELDS = (
+    'kind', 'account_id', 'category_id', 'other_account_id',
+    'account', 'category', 'other_account', 'occurred_on',
+)
+
+
+def single_item(data, attachment_id=None):
+    """Canonicalize an unambiguous one-item array, merging conflict-free root duplicates."""
+    if data.intent != 'create' or data.transactions is None or len(data.transactions) != 1:
+        return data
+    item = data.transactions[0]
+    if item.intent != 'create':
+        return data
+    fields = ('kind', 'description', 'amount', 'account_id', 'category_id', 'other_account_id', 'account', 'category', 'other_account', 'occurred_on')
+    source = str(data.attachment_id) if data.attachment_id else attachment_id or (str(item.attachment_id) if item.attachment_id else None)
+    if item.attachment_id and str(item.attachment_id) != source:
+        return data
+    # Fail-closed on ANY conflicting value between root and item[0].
+    for key in fields:
+        rv = getattr(data, key)
+        iv = getattr(item, key)
+        if rv is not None and iv is not None and rv != iv:
+            return data
+    root_dump = data.model_dump(mode='json', exclude_unset=True)
+    value = {**item.model_dump(mode='json', exclude_unset=True)}
+    for key in fields:
+        if getattr(item, key) is None and getattr(data, key) is not None and key in root_dump:
+            value[key] = root_dump[key]
+    value.update(intent='create', continue_draft=data.continue_draft)
+    if data.category_choice == 'ask':
+        value['category_choice'] = 'ask'
+    if source is not None:
+        value['attachment_id'] = source
     return Suggestion.model_validate(value)
+
+
+def normalize_batch(data):
+    """Inherit conflict-free shared metadata from root into 2+ batch items.
+
+    Root amount/description are NEVER merged (prevents total-plus-line-items duplication).
+    Any conflict between root metadata and an item fails closed (returns data unchanged).
+    """
+    if data.intent != 'create' or data.continue_draft or data.transactions is None or len(data.transactions) < 2:
+        return data
+    if data.amount is not None or data.description is not None:
+        return data
+    shared = {k: getattr(data, k) for k in _SHARED_BATCH_FIELDS if getattr(data, k) is not None}
+    if not shared:
+        return data
+    for item in data.transactions:
+        for k, v in shared.items():
+            iv = getattr(item, k)
+            if iv is not None and iv != v:
+                return data
+    root_dump = data.model_dump(mode='json', exclude_unset=True)
+    normalized_items = []
+    for item in data.transactions:
+        item_dump = item.model_dump(mode='json', exclude_unset=True)
+        for k in shared:
+            if getattr(item, k) is None and k in root_dump:
+                item_dump[k] = root_dump[k]
+        normalized_items.append(item_dump)
+    for k in shared:
+        root_dump.pop(k, None)
+    root_dump['transactions'] = normalized_items
+    return Suggestion.model_validate(root_dump)
 
 def named_references(db,c,raw):
     """Resolve model-selected names inside this workspace, never fuzzy-match IDs.
@@ -188,6 +243,7 @@ def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=
             if prior.get('expires',0)>now():
                 source_message_id=prior.get('source_message_id')
         data=continuing(db,c,user_id,data)
+        data=normalize_batch(data)
     except (ValidationError,ValueError,TypeError,AttributeError):
         return 'ฉันยังจับรายละเอียดไม่ครบค่ะ บอกสิ่งที่จ่ายหรือรับ พร้อมยอดเงินอีกครั้งได้ไหมคะ? ยังไม่ได้บันทึกนะคะ'
     if data.transactions is not None:

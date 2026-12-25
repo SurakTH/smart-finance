@@ -287,3 +287,45 @@ Chrome ขนาดมือถือผ่านเคสแท็กซี่:
 คำขอโมเดลลดจาก 36 เป็น 33, input tokens จาก 137,057 เป็น 127,557 และเวลาตอบมัธยฐานจาก 15.96 เป็น 10.78 วินาที ตัวเลขนี้เป็นการรันคู่เดียวบนข้อมูลสมมติ ไม่ใช่การรับประกันประสิทธิภาพ ทั้งสองรอบไม่ใช้ fallback โมเดลอื่นและไม่มีการลงบัญชีก่อนยืนยัน
 
 ชุดแยกยอดตามบัญชีแบบเข้มบนโค้ดเดียวกันผ่าน **8/8** ด้วยโปรไฟล์ค่าเริ่มต้น โดยมี 4 รายการใน 2 บัญชีและตรวจยอดย่อยของแต่ละบัญชีในวันเดิม ไม่ใช้แค่การพบชื่อบัญชีในรายการเพื่อให้ผ่าน
+
+## ปรับแต่ง Harness v0.2.0 และผลทดสอบโมเดลจริง (25 ธันวาคม 2026)
+
+ทดสอบด้วย local Docker backend stack (PostgreSQL 17 + Redis 7) และ Ollama (`http://192.168.25.20:11434`) โดยใช้ข้อมูลสังเคราะห์ล้วน (`cloud_enabled=false`, `demo_fallback=false`, `max_attempted_providers=1`, `temperature=0.1`, `max_tokens=4096`)
+
+### การแก้ไขสำคัญใน Hybrid Harness (รอบที่ 1 และ 2)
+
+1. **ความเสถียรของโปรโตคอลและ prompt**: เพิ่ม `stream_options` ใน allowlist ของ `ai_errors`, แยกคำแนะนำ `compact` ให้ตรงกับการเรียก tool ทีละตัว/`load_toolkit` และห้ามสับสนสตางค์, รองรับ SSE chunk ที่ `type` เป็น `null`/`""`, ตัดแท็ก `<thought>`/`<|thought|>`, และ rebuild system prompt เมื่อสลับ profile ระหว่าง fallback
+2. **การกรอกร่างและ batch**: เพิ่มคำอธิบายให้ `description`/`account` ใน `draft_schema()`, ให้ `named_references()` รองรับ scoped UUID ของ workspace เดียวกัน, normalize `single_item` และค่ากลางของ batch (`kind`/`account`/`category`/`occurred_on`) เฉพาะเมื่อไม่ขัดแย้งและไม่มี `amount`/`description` ปนที่ root (ยัง fail-closed เมื่อขัดแย้ง)
+3. **การกู้คืนและตรวจตัวเลข**: reset `structured=false` หลัง tool round สำเร็จเมื่อไม่ได้ติด HTTP 500 จาก native API, normalize `group_by`/`bucket` คู่กับ `operation="summary"` และเพิ่ม `FetchArgumentError` ที่มี `issues`, เพิ่ม **Profile-Aware Tiered Trust** (`strict_numbers=true` ใน `compact`) เพื่อตรวจยอดเงินบาทใน prose เทียบกับ SQL `facts`/`calculate`/ตัวเลขผู้ใช้ โดยคงความยืดหยุ่นของ `standard` ไว้
+4. **Partial draft และ AI Lab**: ขยาย `promises_partial_draft(text, user_text)` ให้ดึงกลับไปสร้างร่างบางส่วนเมื่อผู้ใช้ขอจดจริงแต่โมเดลถามหลายช่องเป็นข้อความธรรมดา และปรับ `ai_sandbox` ให้ใช้ `catalog_for_profile` ชุดเดียวกับระบบจริง
+
+### ผลเปรียบเทียบ Before vs After (รอบที่ 1 — `pytest` 830 passed)
+
+| โมเดล | ชุดทดสอบ (Profile / Thinking) | Before | After | Requests | Median (s) | Timeout/Est |
+|---|---|---:|---:|---:|---:|---:|
+| `gemma4:e4b` | `full` (`compact` / `default`) | 63/77 (81.8%) | **75/77 (97.4%)** | 31 → 29 | 5.72 → **4.81** | 0 → 0 |
+| `gemma4:e4b` | `full` (`standard` / `default`) | 65/77 (84.4%) | **76/79 (96.2%)** | 30 → 29 | 5.55 → **5.43** | 0 → 0 |
+| `gemma4:e4b` | `full` (`compact` / `none`) | 60/77 (77.9%) | **65/77 (84.4%)** | 30 → 44 | 1.88 → 2.19 | 0 → 0 |
+| `gemma4:e4b` | `clarifications` (`compact` / `default`) | 32/40 (80.0%) | **41/42 (97.6%)** | 11 → 8 | 5.70 → 6.41 | 0 → 0 |
+| `gemma4:e4b` | `v02-capabilities` (`compact` / `default`) | 35/37 (94.6%) | **38/39 (97.4%)** | 17 → 19 | 7.15 → 7.32 | 0 → 0 |
+| `Qwen3.5-9B-Uncensored-Aggressive` | `full` (`compact` / `default`) | 70/80 (87.5%) | **80/82 (97.6%)** | 61 → 36 | 15.31 → **11.82** | 3 → 0 |
+| `Qwen3.5-9B-Uncensored-Aggressive` | `clarifications` (`compact` / `default`) | 34/40 (85.0%) | **41/42 (97.6%)** | 17 → 8 | 15.23 → 9.16 | 1 → 0 |
+| `Qwen3.5-9B-Uncensored-Aggressive` | `v02-capabilities` (`compact` / `default`) | 34/37 (91.9%) | **37/39 (94.9%)** | 21 → 23 | 17.95 → 17.36 | 1 → 1 |
+| `gemma4:26b` | `full` (`standard` / `default`) | 73/80 (91.2%) | 69/77 (89.6%) | 39 → 37 | 29.20 → 21.85 | 0 → 0 |
+| `gemma4:26b` | `v02-capabilities` (`standard` / `default`) | 36/37 (97.3%) | **36/37 (97.3%)** | 17 → 16 | 24.17 → 19.15 | 0 → 0 |
+
+### ผลรอบที่ 2 และสลิปไทยสังเคราะห์ (`pytest` **833 passed, 42 skipped, 0 failed**)
+
+| โมเดล | ชุดทดสอบ (Profile / Thinking) | คะแนน | Requests | Median (s) | หมายเหตุ |
+|---|---|---:|---:|---:|---|
+| `gemma4:e4b` | `clarifications` (`compact` / `default`) | **42/42 (100.0%)** | 7 | **5.52** | เคารพคำขอเลือกหมวดเองและคุยต่อจากสลิปครบทุกเคส |
+| `gemma4:e4b` | `v02-capabilities` (`compact` / `default`) | **38/39 (97.4%)** | 19 | **7.57** | ผ่าน opening, correction edit/reverse, allocate_goal, as_of, insights, calculate |
+| `gemma4:e4b` | `draft-followup` (`compact` / `default`) | **25/27 (92.6%)** | 10 | **6.61** | สร้าง partial draft ครบทั้ง 3/3 และจบด้วยหมวด/การเลือกเองถูกหมด |
+| `gemma4:e4b` | `full` (`compact` / `default`) | **74/79 (93.7%)** | 32 | **5.29** | ผ่าน `separate batch items` แล้ว; ผลอาจแกว่งตามรอบสุ่มของโมเดล |
+| `gemma4:e4b` | `thai-beta-receipts` (Chat `default` / Inbox `default`) | **30/32 (93.8%)** | 16 | **14.29** | ผ่านสลิปส่วนลด/พ.ศ.ย่อ และค่าธรรมเนียมครบ Chat+Inbox; `unreadable-date` ถามวันถูกต้อง |
+| `gemma4:e4b` | `thai-beta-receipts` (Chat `default` / Inbox `none`) | **29/32 (90.6%)** | 14 | **8.65** | `unreadable-date` ใน Chat ไม่ถามวันที่ |
+| `gemma4:26b` | `full` (`standard` / `default`) | **74/79 (93.7%)** | 28 | **17.22** | คำขอโมเดลลดจาก 37 → 28 และเร็วขึ้น ~4.6 วินาทีหลังแก้ normalization |
+
+- ชุด `thai-beta-receipts` สร้างจากฟอนต์ `Noto Sans Thai` และ [thai-beta-receipts.json](../scripts/fixtures/thai-beta-receipts.json) ในสภาพแวดล้อมชั่วคราว (ไม่มีภาพส่วนตัวใน repository) กรณี `unreadable-amount` ใน Chat ถามยอดถูกต้อง แต่ใน Inbox ยังไม่สร้างข้อเสนอรอตรวจเมื่ออ่านยอดไม่ได้ (ไม่มีการลงบัญชีอัตโนมัติ)
+- **ค่าที่แนะนำสำหรับ `gemma4:e4b` บนเครื่องนี้**: `harness_profile=compact`, `reasoning_effort=default` (ทั้ง Chat และ Inbox), `temperature=0.1`, `max_tokens=4096` — เร็วสุดในกลุ่มที่ทดสอบและผ่าน `clarifications` 42/42 / `v02-capabilities` 38/39 โดยไม่เจอ timeout; หากต้องการเทียบ Qwen ควรใช้ `qwen3.5:9b` รุ่น official แทนรุ่น Uncensored-Aggressive
+

@@ -541,3 +541,95 @@ def test_ai_sandbox_uses_inlined_production_catalog():
         encoded = json.dumps(tools)
         assert '$ref' not in encoded and '$defs' not in encoded
 
+
+# ---------------------------------------------------------------------------
+# 8. Round 2 Normalization & Context-Aware Partial Draft Tests
+# ---------------------------------------------------------------------------
+
+def test_normalize_batch_inherits_shared_defaults_and_rejects_conflicts(assistant):
+    from app.assistant_tools import validate_draft
+    from app.chat_dialogue import resolve
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    with SessionLocal.begin() as db:
+        room = db.get(Conversation, cid)
+        shared_batch = json.dumps({
+            'intent': 'create',
+            'kind': 'expense',
+            'account_id': wallet,
+            'category_id': cat,
+            'occurred_on': today().isoformat(),
+            'transactions': [
+                {'description': 'ข้าว', 'amount': 5500},
+                {'description': 'น้ำ', 'amount': 2000},
+            ],
+        })
+        assert validate_draft(db, room, 'prepare_transaction', shared_batch) is None
+        reply = resolve(db, room, u.id, shared_batch)
+        assert '2 รายการ' in reply and '฿55.00' in reply and '฿20.00' in reply
+
+        # Root amount/description mixed with batch MUST still fail closed!
+        mixed_amount = json.dumps({
+            'intent': 'create',
+            'amount': 7500,
+            'transactions': [
+                {'kind': 'expense', 'description': 'ข้าว', 'amount': 5500},
+                {'kind': 'expense', 'description': 'น้ำ', 'amount': 2000},
+            ],
+        })
+        err1 = validate_draft(db, room, 'prepare_transaction', mixed_amount)
+        assert err1 and err1['issues'][0]['field'] == 'transactions'
+
+        # Conflicting shared field between root and item MUST still fail closed!
+        conflict = json.dumps({
+            'intent': 'create',
+            'kind': 'expense',
+            'transactions': [
+                {'kind': 'income', 'description': 'ข้าว', 'amount': 5500},
+                {'kind': 'expense', 'description': 'น้ำ', 'amount': 2000},
+            ],
+        })
+        err2 = validate_draft(db, room, 'prepare_transaction', conflict)
+        assert err2 and err2['issues'][0]['field'] == 'transactions'
+    assert c.get(b + '/transaction-report').json()['total'] == 0
+
+
+def test_single_item_merges_duplicate_root_fields_and_rejects_conflicts(assistant):
+    from app.assistant_tools import validate_draft
+    from app.chat_dialogue import resolve
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    with SessionLocal.begin() as db:
+        room = db.get(Conversation, cid)
+        dup_single = json.dumps({
+            'intent': 'create',
+            'kind': 'expense',
+            'description': 'กาแฟ',
+            'amount': 8000,
+            'account_id': wallet,
+            'category_id': cat,
+            'transactions': [
+                {'kind': 'expense', 'description': 'กาแฟ', 'amount': 8000, 'account_id': wallet, 'category_id': cat},
+            ],
+        })
+        assert validate_draft(db, room, 'prepare_transaction', dup_single) is None
+        reply = resolve(db, room, u.id, dup_single)
+        assert 'กรุณาตรวจสอบ' in reply and '฿80.00' in reply
+
+        conflict = json.dumps({
+            'intent': 'create',
+            'amount': 8000,
+            'transactions': [
+                {'kind': 'expense', 'description': 'กาแฟ', 'amount': 9000, 'account_id': wallet, 'category_id': cat},
+            ],
+        })
+        err = validate_draft(db, room, 'prepare_transaction', conflict)
+        assert err and err['issues'][0]['field'] == 'transactions'
+    assert c.get(b + '/transaction-report').json()['total'] == 0
+
+
+def test_promises_partial_draft_context_aware():
+    from app.assistant_contract import promises_partial_draft
+    assert promises_partial_draft('รบกวนขอรายละเอียดเพิ่มเติม:\n1. จำนวนเงิน\n2. บัญชี\n3. หมวดหมู่', 'กินข้าวเมื่อกี้ ช่วยจดหน่อย') is True
+    assert promises_partial_draft('รบกวนขอรายละเอียดเพิ่มเติม: จำนวนเงิน และบัญชี', 'เดือนนี้ใช้ไปเท่าไหร่') is False
+    assert promises_partial_draft('กฎ 50/30/20 แบ่งจำนวนเงินเป็น 3 ส่วน', 'อธิบายกฎ 50/30/20 หน่อย') is False
+
+

@@ -19,13 +19,20 @@ PARTIAL_REPAIR=(
 )
 
 
-def promises_partial_draft(text):
+def promises_partial_draft(text, user_text=''):
     plain=re.sub(r'[*_`]', '', re.sub(r'```.*?```','',text,flags=re.S))
     promise=re.search(r'(?:จะ|เดี๋ยว(?:ผม|ฉัน)?)\s*(?:(?:สร้าง|เตรียม|ทำ)\s*ร่าง(?:รายการ)?|ร่าง\s*รายการ)'
                       r'|\b(?:I will|I’ll|I\'ll) (?:create|prepare) (?:a |the )?draft\b',plain,re.I)
     capture_question=(re.search(r'(?:จด|บันทึก)(?:รายการ|ค่า)[^\n.!?]{0,60}ให้(?:เลย|ก่อน)',plain)
                       and re.search(r'(?:ยอด|จำนวนเงิน|ราคา|เงิน)(?:[^\n.!?]{0,16})เท่าไหร่|กี่บาท',plain))
-    return bool(promise or capture_question)
+    is_capture_req = bool(user_text and re.search(r'จด|บันทึก|ลงบัญชี|ลงให้|เพิ่มรายการ', user_text)
+                          and not re.search(r'เท่าไร|เท่าไหร่|กี่บาท|ใช้ไป|เหลือเท่า|มีเงิน|สรุป|งบประมาณ|อินไซต์', user_text))
+    missing_fields_prose = bool(
+        is_capture_req
+        and re.search(r'จำนวนเงิน|ยอดเงิน|ยอดเท่า|กี่บาท|ราคา', plain)
+        and re.search(r'บัญชี|หมวด|รายละเอียดเพิ่มเติม|จัดหมวด|ลงหมวด', plain)
+    )
+    return bool(promise or capture_question or missing_fields_prose)
 
 
 def recovery_request(db,c,user_id,text):

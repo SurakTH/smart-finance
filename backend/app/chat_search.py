@@ -52,9 +52,38 @@ def ui_state(db,wid,cid,user_id):
         if action:
             p=action.payload or {}
             ptype=p.get('type')
+            account_names={}
+            referenced_ids=set()
+            if ptype=='transactions':
+                for x in p.get('items',[]):
+                    tx=x.get('transaction') or {}
+                    for k in ('account_id','category_id','other_account_id'):
+                        if tx.get(k):referenced_ids.add(tx[k])
+            elif ptype not in ('management','inbox_action'):
+                tx=p.get('transaction') or {}
+                for k in ('account_id','category_id','other_account_id'):
+                    if tx.get(k):referenced_ids.add(tx[k])
+            if referenced_ids:
+                account_names={a.id:a.name for a in db.scalars(select(Account).where(Account.workspace_id==wid,Account.id.in_(referenced_ids))).all()}
+            def _serialize_tx_item(tx,summary=''):
+                return dict(
+                    kind=tx.get('kind','expense'),
+                    description=tx.get('description',''),
+                    amount_satang=tx.get('amount',0),
+                    occurred_on=tx.get('occurred_on',''),
+                    summary=summary,
+                    account_id=tx.get('account_id'),
+                    account_name=account_names.get(tx.get('account_id'),''),
+                    category_id=tx.get('category_id'),
+                    category_name=account_names.get(tx.get('category_id'),''),
+                    other_account_id=tx.get('other_account_id'),
+                    other_account_name=account_names.get(tx.get('other_account_id'),''),
+                )
+            editable=False
             if ptype=='transactions':
                 action_type='transactions'
-                items=[dict(kind=x['transaction']['kind'],description=x['transaction']['description'],amount_satang=x['transaction']['amount'],occurred_on=x['transaction']['occurred_on'],summary=x.get('after','')) for x in p.get('items',[])]
+                editable=True
+                items=[_serialize_tx_item(x['transaction'],x.get('after','')) for x in p.get('items',[])]
                 total=sum(i['amount_satang'] for i in items)
             elif ptype=='management':
                 action_type='management'
@@ -67,22 +96,25 @@ def ui_state(db,wid,cid,user_id):
             elif p.get('mode')=='reverse':
                 action_type='reverse'
                 tx=p.get('transaction') or {}
-                items=[dict(kind=tx.get('kind','expense'),description=tx.get('description',''),amount_satang=tx.get('amount',0),occurred_on=tx.get('occurred_on',''))]
+                items=[_serialize_tx_item(tx)]
                 total=tx.get('amount',0)
             elif p.get('target'):
                 action_type='edit'
+                editable=True
                 tx=p.get('transaction') or {}
-                items=[dict(kind=tx.get('kind','expense'),description=tx.get('description',''),amount_satang=tx.get('amount',0),occurred_on=tx.get('occurred_on',''))]
+                items=[_serialize_tx_item(tx)]
                 total=tx.get('amount',0)
             else:
                 action_type='transaction'
+                editable=True
                 tx=p.get('transaction') or {}
-                items=[dict(kind=tx.get('kind','expense'),description=tx.get('description',''),amount_satang=tx.get('amount',0),occurred_on=tx.get('occurred_on',''))]
+                items=[_serialize_tx_item(tx)]
                 total=tx.get('amount',0)
             pending_action=dict(
                 id=action.id,
                 code=action.code,
                 action_type=action_type,
+                editable=editable,
                 summary=p.get('after',''),
                 before=p.get('before'),
                 reason=p.get('reason'),

@@ -16,10 +16,12 @@ test('live previews escape text, reconnect safely, clear on room change and load
  await emit({kind:'start',job_id:'one'});await expect(page.locator('.thinking')).toContainText('กำลังเตรียมคำตอบ');
  await expect.poll(()=>log.evaluate(el=>el.scrollHeight-el.clientHeight)).toBeGreaterThan(400);
  await log.evaluate(el=>{el.scrollTop=el.scrollHeight-el.clientHeight-240;el.dispatchEvent(new Event('scroll'));});const thinkingTop=await log.evaluate(el=>el.scrollTop);
- await emit({kind:'progress',job_id:'one',stage:'repairing'});await expect(page.locator('.stream-notice')).toContainText('กำลังตรวจคำถามและเงื่อนไขอีกครั้ง');
- await emit({kind:'progress',job_id:'one',stage:'lookup'});await expect(page.locator('.stream-notice')).toContainText('กำลังค้นข้อมูล');
+ await emit({kind:'progress',job_id:'one',stage:'repairing'});await expect(page.locator('.stream-notice')).toContainText('กำลังตรวจคำถามและเงื่อนไขอีกครั้ง');await expect(page.locator('.stream-notice')).toHaveCount(1);
+ await emit({kind:'progress',job_id:'one',stage:'lookup'});await expect(page.locator('.stream-notice')).toContainText('กำลังค้นข้อมูล');await expect(page.locator('.stream-notice')).toHaveCount(1);
+ await emit({kind:'thought',job_id:'one',text:'กำลังตรวจยอดสะสมและรายจ่ายเดือนนี้'});await expect(page.locator('.live-answer .chat-thinking')).toHaveCount(1);await expect(page.locator('.live-answer .chat-thinking')).not.toHaveAttribute('open','');
  await emit({kind:'delta',job_id:'one',snapshot:true,text:'ส่วนแรก <img src=x onerror=alert(1)>'});await expect(page.locator('.live-answer')).toContainText('ส่วนแรก');await expect(page.locator('.live-answer img')).toHaveCount(0);await emit({kind:'delta',job_id:'one',text:' และส่วนถัดไป'});await expect(page.locator('.live-answer')).toContainText('และส่วนถัดไป');
  await expect.poll(()=>log.evaluate(el=>el.scrollTop)).toBeCloseTo(thinkingTop,0);
+ await page.locator('.live-answer .chat-thinking summary').click();await expect(page.locator('.live-answer .chat-thinking')).toHaveAttribute('open','');await expect(page.locator('.live-answer .chat-thinking-body')).toContainText('กำลังตรวจยอดสะสม');
  await page.locator('.live-answer').screenshot({path:`../artifacts/chat-stream-${info.project.name}.png`});
  // Growing chunks must respect manual scrolling, even within the old 360px snap zone.
  await log.evaluate(el=>{el.scrollTop=el.scrollHeight;el.dispatchEvent(new Event('scroll'));});
@@ -29,8 +31,13 @@ test('live previews escape text, reconnect safely, clear on room change and load
  await expect.poll(()=>log.evaluate(el=>el.scrollTop)).toBeCloseTo(readingTop,0);
  const layout=await page.evaluate(()=>{const items=[...document.querySelectorAll('.message-stream > .message')];return items.every((el,i)=>!i||items[i-1].getBoundingClientRect().bottom<=el.getBoundingClientRect().top);});expect(layout).toBe(true);
  // Retry replaces, rather than merges, the failed provider's partial output.
- await emit({kind:'start',job_id:'one'});await emit({kind:'delta',job_id:'one',text:'คำตอบใหม่'});await expect(page.locator('.live-answer')).not.toContainText('ส่วนแรก');
+ await emit({kind:'start',job_id:'one'});await emit({kind:'thought',job_id:'one',text:'วิธีคิดรอบใหม่'});await emit({kind:'delta',job_id:'one',text:'คำตอบใหม่'});await expect(page.locator('.live-answer')).not.toContainText('ส่วนแรก');
  let persisted='persisted-answer';await page.route('**/conversations/'+room.id+'/messages/page*',route=>route.fulfill({json:{items:[{id:persisted,role:'assistant',content:'คำตอบใหม่ที่บันทึกแล้ว',attachment_id:null}],has_older:false,has_newer:false}}));await emit({kind:'done',job_id:'one'});await expect(page.locator('.message.assistant').filter({hasText:'คำตอบใหม่ที่บันทึกแล้ว'})).toBeVisible();await expect(page.locator('.live-answer')).toHaveCount(0);
+ // Completed thinking stays collapsible in-session and respects the topbar show/hide toggle.
+ await expect(page.locator('#chat-message-persisted-answer .chat-thinking')).toBeVisible();
+ await page.locator('#chat-message-persisted-answer .chat-thinking summary').click();await expect(page.locator('#chat-message-persisted-answer .chat-thinking-body')).toContainText('วิธีคิดรอบใหม่');
+ await page.locator('.thinking-toggle').click();await expect(page.locator('#chat-message-persisted-answer .chat-thinking')).toHaveCount(0);
+ await page.locator('.thinking-toggle').click();await expect(page.locator('#chat-message-persisted-answer .chat-thinking')).toBeVisible();
  await emit({kind:'progress',job_id:'one',stage:'repairing'});await expect(page.locator('.stream-notice')).toHaveCount(0);
  await emit({kind:'delta',job_id:'one',snapshot:true,text:'late duplicate'});await expect(page.locator('.live-answer')).toHaveCount(0);
  await emit({kind:'start',job_id:'poll-before-done'});await emit({kind:'delta',job_id:'poll-before-done',snapshot:true,text:'คำตอบที่กำลังมาถึงประวัติ'});

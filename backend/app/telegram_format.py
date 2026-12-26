@@ -6,8 +6,23 @@ from urllib.parse import urlparse
 from . import config
 
 _ALT_CODE_RE = re.compile(r'\n\nรหัสทางเลือก:\nยืนยัน [A-Fa-f0-9]{8}\n?$')
-_THOUGHT_CLOSED_RE = re.compile(r'<(?:thought|\|thought\|)>.*?</(?:thought|\|thought\|)>', re.DOTALL | re.IGNORECASE)
-_THOUGHT_OPEN_RE = re.compile(r'<(?:thought|\|thought\|)>.*$', re.DOTALL | re.IGNORECASE)
+_THOUGHT_CLOSED_RE = re.compile(
+    r'<think\b[^>]*>.*?</think>'
+    r'|<thinking\b[^>]*>.*?</thinking>'
+    r'|<thought\b[^>]*>.*?</thought>'
+    r'|<\|thought\|>.*?<\|/?thought\|>'
+    r'|<\|channel>thought\b[^>]*>.*?<channel\|>'
+    r'|<\|channel>thought\s*.*?<channel\|>',
+    re.DOTALL | re.IGNORECASE,
+)
+_THOUGHT_OPEN_RE = re.compile(
+    r'(?:<think\b[^>]*>|<thinking\b[^>]*>|<thought\b[^>]*>|<\|thought\|>|<\|channel>thought(?:\b[^>]*>|\s*)).*$',
+    re.DOTALL | re.IGNORECASE,
+)
+_THOUGHT_ORPHAN_CLOSE_RE = re.compile(
+    r'^.*?(?:</think>|</thinking>|</thought>|<\|/thought\|>|<channel\|>)\s*',
+    re.DOTALL | re.IGNORECASE,
+)
 _FENCED_CODE_RE = re.compile(r'```(?:[A-Za-z0-9_+-]+)?\n?(.*?)```', re.DOTALL)
 _INLINE_CODE_RE = re.compile(r'`([^`\n]+)`')
 _LINK_RE = re.compile(r'\[([^\[\]\n]+)\]\((https?://[^\s()]+)\)', re.IGNORECASE)
@@ -23,10 +38,11 @@ def escape_html(text: str) -> str:
 
 
 def strip_thought_blocks(text: str) -> str:
-    """Strip closed and trailing unclosed <thought>/<|thought|> traces."""
+    """Strip closed, orphan-closed, and trailing unclosed thinking/thought traces."""
     if not text:
         return ''
     cleaned = _THOUGHT_CLOSED_RE.sub('', text)
+    cleaned = _THOUGHT_ORPHAN_CLOSE_RE.sub('', cleaned)
     cleaned = _THOUGHT_OPEN_RE.sub('', cleaned)
     return cleaned
 

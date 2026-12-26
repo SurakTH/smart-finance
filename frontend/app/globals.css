@@ -1678,3 +1678,100 @@ html[data-chat-keyboard="open"] .chat-composer-dock {
   min-width: 180px;
   margin: 0;
 }
+
+/* Smooth AI chat streaming, unified status pill, and optional collapsible Thinking view */
+.thinking .thinking-label {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  animation: none;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font-size: inherit;
+}
+.thinking-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #d7e2d3;
+  background: #f5f8f2;
+  color: #6c7d6b;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.thinking-toggle.is-active {
+  background: #e9f2ea;
+  border-color: #9ec0aa;
+  color: #2f5b46;
+}
+.thinking-toggle:hover {
+  background: #e4efe5;
+}
+.thinking-toggle:focus-visible {
+  outline: 2px solid #6b9977;
+  outline-offset: 2px;
+}
+.chat-thinking {
+  margin: 6px 0 10px;
+  border: 1px solid #dfe8dc;
+  border-radius: 12px;
+  background: #f7faf5;
+  overflow: hidden;
+  max-width: 100%;
+}
+.chat-thinking summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #546d5d;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+.chat-thinking summary::-webkit-details-marker {
+  display: none;
+}
+.chat-thinking summary::after {
+  content: "▸";
+  margin-left: auto;
+  font-size: 11px;
+  color: #7c9282;
+  transition: transform 0.15s ease;
+}
+.chat-thinking[open] summary::after {
+  transform: rotate(90deg);
+}
+.chat-thinking[open] summary {
+  border-bottom: 1px solid #e4ece1;
+  background: #f1f6ee;
+}
+.chat-thinking-body {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 240px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #5d7064;
+  background: #fafcf9;
+}
+@media (max-width: 600px) {
+  .thinking-toggle span {
+    display: none;
+  }
+  .thinking-toggle {
+    padding: 6px 8px;
+  }
+}

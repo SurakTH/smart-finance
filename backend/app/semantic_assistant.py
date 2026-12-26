@@ -149,10 +149,27 @@ def clarification(db, room, field_name):
 
 def claims_execution(text):
     verbs = r'บันทึก|แก้ไข|ลบ|สร้างบัญชี|สร้างหมวด|เพิ่มรายการ|โอนเงิน|เปลี่ยนยอด|กลับรายการ'
-    pattern = rf'(?:{verbs})(?:(?!(?:{verbs})|[.!?\n]).){{0,45}}(?:สำเร็จ|เรียบร้อย|แล้ว)|\b(?:saved|updated|deleted|recorded|transferred|reversed|completed)\b'
-    for match in re.finditer('(?=(' + pattern + '))', text, re.I):
-        prefix = text[max(0, match.start() - 25):match.start()]
-        if re.search(r'(?:ลอง|ควร|ถ้า|แนะนำ|ค่อย|ก่อนจะ|สามารถ|จะ)[^.!?\n]{0,18}$|(?:รายการ|ข้อมูล)ที่(?:เคย|ยังไม่(?:ได้)?|ไม่ได้)?$|(?:ยังไม่ได้|ไม่ได้|ไม่เคย|ยังไม่)$', prefix):
+    thai_pattern = rf'(?:{verbs})(?:(?!(?:{verbs})|[.!?\n]).){{0,45}}(?:สำเร็จ|เรียบร้อย|แล้ว)'
+    for match in re.finditer('(?=(' + thai_pattern + '))', text, re.I):
+        prefix = text[max(0, match.start() - 45):match.start()]
+        clause = re.split(r'[.!?\n]|แต่(?:ตอนนี้|ล่าสุด|ปัจจุบัน)', prefix)[-1]
+        if re.search(r'การ$', clause) and re.match(rf'(?:{verbs})ที่', text[match.start():]):
+            continue
+        if re.search(
+            r'(?:ลอง|ควร|ถ้า|หาก|แนะนำ|ค่อย|ก่อนจะ|สามารถ|จะ|เพื่อ|หลัง(?:จาก)?|เมื่อ)[^.!?\n]{0,35}$'
+            r'|(?:รายการ|ข้อมูล|ยอด|การโอนเงิน|สิ่ง)ที่(?:คุณ|ผู้ใช้|ระบบ)?(?:เคย|ได้|ยังไม่(?:ได้)?|ไม่ได้)?$'
+            r'|(?:จาก|ตาม)ที่(?:คุณ|ผู้ใช้)?(?:เคย|ได้)?$'
+            r'|(?:ยังไม่ได้|ไม่ได้|ไม่เคย|ยังไม่)$',
+            clause,
+        ):
             continue
         return True
-    return False
+    eng_pattern = (
+        r'\b(?:(?:i\s+have|i\'ve|we\s+have|it\s+has\s+been|has\s+been|was|were|successfully|already)\s+'
+        r'(?:saved|updated|deleted|recorded|transferred|reversed|completed)\s+'
+        r'(?:the\s+|your\s+|this\s+|that\s+)?(?:transaction|entry|record|expense|income|budget|goal|account|category|transfer|change|item)'
+        r'|(?:transaction|entry|record|expense|income|budget|goal|account|category|transfer|change)\s+'
+        r'(?:has\s+been\s+|was\s+|is\s+)?(?:saved|updated|deleted|recorded|transferred|reversed|completed)'
+        r'|(?:saved|updated|deleted|recorded|transferred|reversed|completed)\s+successfully)\b'
+    )
+    return bool(re.search(eng_pattern, text, re.I))

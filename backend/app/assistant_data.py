@@ -814,13 +814,78 @@ def _allowed_baht_values(job, data):
     return allowed
 
 
+class ProseValidationError(ValueError):
+    """Structured prose validation error so runtime can give targeted repair feedback."""
+    def __init__(self, code, offending=None, reason=''):
+        self.code = code
+        self.offending = list(offending or [])
+        self.reason = reason
+        super().__init__(code)
+
+
+_ADVISORY_CUE_RE = re.compile(
+    r'แนะนำ|ลอง(?:ตั้ง|เก็บ|ลด|แบ่ง|ออม|ปรับ|กัน|คุม)|เป้าหมาย|ควร(?:เก็บ|ออม|ตั้ง|ลด|เหลือ|มี|สำรอง|กัน|คุม)|'
+    r'สมมติ|เช่น|ตัวอย่าง|หาก(?:เก็บ|ออม|ลด|ตั้ง|ใช้|แบ่ง)|ถ้า(?:เก็บ|ออม|ลด|ตั้ง|ใช้|แบ่ง)|'
+    r'ตั้งงบ(?:ไว้|ประมาณ|ใหม่|ที่)?|งบที่แนะนำ|ออม(?:เพิ่ม|เดือนละ|วันละ)|เก็บ(?:เพิ่ม|เดือนละ|วันละ)|'
+    r'สำรอง(?:ฉุกเฉิน)?(?:ควร|ไว้|ประมาณ)?|เผื่อไว้|แบ่ง(?:เก็บ|ออม|ใช้)|จำกัด(?:ไว้|ไม่เกิน)|'
+    r'ไม่ควรเกิน|เพดาน(?:ที่)?แนะนำ|แนวทาง|แผนการ|งบประมาณที่ควร|'
+    r'\b(?:target|suggest(?:ed)?|recommend(?:ed)?|example|hypothetical|aim\s+for|set\s+a\s+budget|try\s+saving)\b',
+    re.I,
+)
+_LEDGER_METRIC_RE = re.compile(
+    r'สินทรัพย์(?:รวม)?|หนี้สิน(?:รวม)?|หนี้รวม|ยอดสุทธิ|สุทธิ|รายรับ(?:รวม|เดือนนี้|ช่วงนี้)?|รายได้รวม|'
+    r'รายจ่าย(?:รวม|เดือนนี้|ช่วงนี้)?|ใช้จ่าย(?:รวม|ไป)?|ยอดใช้จ่าย|จ่ายไป|งบที่ตั้ง(?:ไว้)?|วงเงินรวม|'
+    r'งบคงเหลือ|เหลืองบ|เฉลี่ยต่อวัน|เฉลี่ยวันละ|เฉลี่ยต่อรายการ|ยอดสะสม|ยอดคงเหลือ|'
+    r'\b(?:assets?|liabilities|net\s+worth|income|expense|spent|planned|remaining|daily\s+average)\b',
+    re.I,
+)
+
+
+def _satang_trap_values(data, allowed):
+    """Detect raw 100x satang values (e.g. 12,000 baht for a 120.00 baht fact) that are not genuine baht values."""
+    traps = set()
+    for ds in data.get('datasets', []):
+        for key, val in ds.get('facts', {}).items():
+            if isinstance(val, str):
+                text = val.translate(DIGITS)
+                for m in NUMBER.finditer(text):
+                    d = _to_dec(m.group(0))
+                    if d is not None and abs(d) >= Decimal('1.00'):
+                        raw_satang = (abs(d) * Decimal('100')).quantize(Decimal('0.01'))
+                        if raw_satang not in allowed:
+                            traps.add(raw_satang)
+        for v in ds.get('verified_numbers', []):
+            d = _to_dec(v)
+            if d is not None and abs(d) >= Decimal('1.00'):
+                raw_satang = (abs(d) * Decimal('100')).quantize(Decimal('0.01'))
+                if raw_satang not in allowed:
+                    traps.add(raw_satang)
+    return traps
+
+
+def _entity_labels(data):
+    labels = []
+    for ds in data.get('datasets', []):
+        for key, val in ds.get('facts', {}).items():
+            if key.endswith(('_name', '_description')) and isinstance(val, str) and len(val.strip()) >= 2:
+                labels.append(val.strip())
+    return labels
+
+
+def _is_close_rounded(dec, allowed):
+    target = abs(dec)
+    return any(abs(target - abs(a)) <= Decimal('1.00') for a in allowed)
+
+
 def natural(job, text, strict_numbers=False):
     """Profile-aware Tiered Trust prose gate.
 
     - Standard mode (strict_numbers=False): allow natural commentary, derived math, and ratios;
       hard-block actor mismatch, false write claims, phantom reviews, and external URLs.
-    - Compact mode (strict_numbers=True): additionally verify explicit THB/baht figures in prose
-      against SQL facts, verified payload numbers, calculate outputs, and current user numbers.
+    - Compact mode (strict_numbers=True): Smart Guardrail tailored for small local models
+      (e.g. gemma4:e4b, qwen3.5:9b) — blocks 100x satang-unit mistakes and wrong anchored
+      ledger claims (balances/income/expense/net/accounts), while allowing advisory/target/
+      hypothetical baht figures and rounded presentation so financial advice works reliably.
     """
     data = getattr(job, '_direct_evidence', None)
     if not data or data['actor'] != identity(job):
@@ -828,22 +893,46 @@ def natural(job, text, strict_numbers=False):
     from .assistant_contract import claims_review
     value = visible(text).strip()
     if claims_review(value):
-        raise ValueError('unprepared review')
-    if not value or len(value) > 12000 or claims_execution(value) or re.search(r'https?://', value):
-        raise ValueError('unverified answer')
+        raise ProseValidationError('unprepared_review', reason='claims_review')
+    if not value or len(value) > 12000:
+        raise ProseValidationError('unverified_answer', reason='empty_or_too_long')
+    if claims_execution(value):
+        raise ProseValidationError('unverified_answer', reason='claims_execution')
+    if re.search(r'https?://', value):
+        raise ProseValidationError('unverified_answer', reason='external_url')
     if '{{' in value:
         facts = {f'd{i}_{k}': v for i, d in enumerate(data['datasets'], 1) for k, v in d['facts'].items()}
         latest = data['datasets'][-1]['facts']
         available = {**latest, **facts}
         value = re.sub(r'\{\{([a-z][a-z0-9_]*)\}\}', lambda m: str(available[m[1]]) if m[1] in available else m[0], value)
     if strict_numbers:
+        from .assistant_grounding import local_context
         allowed = _allowed_baht_values(job, data)
+        satang_traps = _satang_trap_values(data, allowed)
+        entities = _entity_labels(data)
         norm = value.translate(DIGITS)
+        bad_satang = []
+        bad_ledger = []
         for match in _CURRENCY_RE.finditer(norm):
             raw_num = match.group(1) or match.group(2)
             dec = _to_dec(raw_num)
-            if dec is None or (dec not in allowed and abs(dec) not in allowed):
-                raise ValueError('unverified_amount')
+            if dec is None:
+                continue
+            if dec in allowed or abs(dec) in allowed:
+                continue
+            if abs(dec) in satang_traps:
+                bad_satang.append(raw_num)
+                continue
+            ctx = local_context(norm, match)
+            if _ADVISORY_CUE_RE.search(ctx):
+                continue
+            anchored = bool(_LEDGER_METRIC_RE.search(ctx)) or any(label in ctx for label in entities)
+            if anchored and not _is_close_rounded(dec, allowed):
+                bad_ledger.append(raw_num)
+        if bad_satang:
+            raise ProseValidationError('unverified_amount', offending=bad_satang[:5], reason='satang_confusion')
+        if bad_ledger:
+            raise ProseValidationError('unverified_amount', offending=bad_ledger[:5], reason='ledger_mismatch')
     answering = [d for d in data['datasets'] if d.get('purpose', 'answer') == 'answer']
     latest_scope = answering[-1].get('scope', '') if answering else ''
     if latest_scope and (' ถึง ' in latest_scope or 'ค้นคำ ' in latest_scope) and latest_scope not in value:

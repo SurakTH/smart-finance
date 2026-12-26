@@ -196,7 +196,7 @@ if __name__ == '__main__':
 
     next_heartbeat = 0.0
     last_poll = None
-    max_job_age = 180
+    max_job_age = 720
     pending = {}
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='ai-job') as pool:
         while True:

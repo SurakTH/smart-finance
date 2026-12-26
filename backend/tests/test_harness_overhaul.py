@@ -702,4 +702,181 @@ def test_receipt_retry_never_downgrades_valid_partial_reading(actor, monkeypatch
     assert res['document']['paid_satang'] is None
 
 
+# ---------------------------------------------------------------------------
+# 9. v0.3.1 Streaming Thought Split, Smart Guardrails & Partial Preservation
+# ---------------------------------------------------------------------------
+
+def test_streaming_thought_holdback_dual_channel_and_tool_preamble_reset(monkeypatch):
+    from app import chat_stream
+    from app.assistant_response import read_stream, split_thought_blocks, visible
+
+    events = []
+    monkeypatch.setattr(chat_stream, 'publish', lambda job, kind, **kw: events.append((kind, kw)))
+
+    # 1. Token-by-token <think> tag never leaks "<" or "<thi" into delta
+    tokens = ['<', 'thi', 'nk>', 'คิด', 'วิเคราะห์', '</thi', 'nk>', 'คำตอบ', 'จริง']
+    frames = [{'choices': [{'delta': {'content': t}}]} for t in tokens] + [
+        {'choices': [{'delta': {}, 'finish_reason': 'stop'}]},
+    ]
+    sse = ''.join('data: ' + json.dumps(f) + '\n\n' for f in frames) + 'data: [DONE]\n\n'
+    reply = read_stream(httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse), SimpleNamespace(payload={}, _stream_thoughts=True))
+    assert reply.content == 'คำตอบจริง'
+    deltas = [kw['text'] for k, kw in events if k == 'delta']
+    thoughts = [kw['text'] for k, kw in events if k == 'thought']
+    assert ''.join(deltas) == 'คำตอบจริง'
+    assert all('<' not in d for d in deltas)
+    assert ''.join(thoughts) == 'คิดวิเคราะห์'
+    assert any(k == 'progress' and kw.get('stage') == 'thinking' for k, kw in events)
+
+    # 2. All other thought dialects + template-prefilled orphan </think>
+    assert visible('<thinking>hidden</thinking>สรุป') == 'สรุป'
+    assert visible('<|channel>thought\nplan<channel|>ตอบจริง') == 'ตอบจริง'
+    assert visible('prefilled reasoning text\n</think>\n\nคำตอบสุดท้าย') == 'คำตอบสุดท้าย'
+    vis, th = split_thought_blocks('prefilled reasoning</think>คำตอบ', streaming=True)
+    assert vis == 'คำตอบ' and th == 'prefilled reasoning'
+
+    # 3. Structured reasoning_content emits thought while encrypted details stay hidden
+    events.clear()
+    frames2 = [
+        {'choices': [{'delta': {'reasoning_content': 'ตรวจยอด ', 'reasoning_details': [{'type': 'reasoning.encrypted', 'data': 'SECRET_BLOB'}]}}]},
+        {'choices': [{'delta': {'content': 'ยอดพร้อมแล้ว'}, 'finish_reason': 'stop'}]},
+    ]
+    sse2 = ''.join('data: ' + json.dumps(f) + '\n\n' for f in frames2) + 'data: [DONE]\n\n'
+    reply2 = read_stream(httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse2), SimpleNamespace(payload={}, _stream_thoughts=True))
+    assert reply2.content == 'ยอดพร้อมแล้ว'
+    assert ''.join(kw['text'] for k, kw in events if k == 'thought') == 'ตรวจยอด '
+    assert 'SECRET_BLOB' not in json.dumps(events, ensure_ascii=False)
+
+    # 4. Preamble text followed by tool_calls immediately emits reset_draft
+    events.clear()
+    frames3 = [
+        {'choices': [{'delta': {'content': 'เดี๋ยวขอเช็คข้อมูลให้นะคะ'}}]},
+        {'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'c1', 'type': 'function', 'function': {'name': 'fetch_finance', 'arguments': '{"resource":"balances"}'}}]}, 'finish_reason': 'tool_calls'}]},
+    ]
+    sse3 = ''.join('data: ' + json.dumps(f) + '\n\n' for f in frames3) + 'data: [DONE]\n\n'
+    reply3 = read_stream(httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse3), SimpleNamespace(payload={}))
+    assert reply3.tool_name == 'fetch_finance'
+    assert any(k == 'reset_draft' for k, _ in events)
+
+
+def test_smart_guardrail_allows_advice_blocks_satang_and_wrong_ledger(assistant):
+    from app.assistant_data import natural, ProseValidationError
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    post(12050, 'กาแฟ')
+    with SessionLocal.begin() as db:
+        room = db.get(Conversation, cid)
+        job = SimpleNamespace(workspace_id=w, user_id=u.id, payload={'conversation_id': cid, 'text': 'ขอครบๆ และแนวทางหน่อย'})
+        fetch_read(db, room, job, json.dumps({'resource': 'summary'}))
+
+        # Advice with target/budget baht figures & rounded summary passes Smart Guardrail in compact mode
+        advice_reply = (
+            'เดือนนี้คุณมีรายจ่ายรวม 120.50 บาท (ประมาณ 121 บาท)\n\n'
+            'แนวทางแนะนำ:\n'
+            '- แนะนำเก็บออมเดือนละ 5,000 บาท\n'
+            '- ลองตั้งงบค่าอาหารไว้ที่ 3,000 บาทต่อเดือน\n'
+            '- หากลดกาแฟวันละ 60 บาท จะช่วยประหยัดเพิ่มได้มากค่ะ'
+        )
+        out = natural(job, advice_reply, strict_numbers=True)
+        assert '5,000 บาท' in out and '3,000 บาท' in out
+
+        # Satang 100x confusion is STILL blocked with structured error
+        with pytest.raises(ProseValidationError, match='unverified_amount') as err_satang:
+            natural(job, 'เดือนนี้ใช้ไป 12,050.00 บาทค่ะ', strict_numbers=True)
+        assert err_satang.value.reason == 'satang_confusion'
+
+        # Wrong anchored ledger claim is STILL blocked
+        with pytest.raises(ProseValidationError, match='unverified_amount') as err_ledger:
+            natural(job, 'รายจ่ายเดือนนี้ของคุณคือ 9,999.00 บาทค่ะ', strict_numbers=True)
+        assert err_ledger.value.reason == 'ledger_mismatch'
+
+
+def test_claims_execution_and_review_no_false_positives_on_advice():
+    from app.semantic_assistant import claims_execution
+    from app.assistant_contract import claims_review
+
+    for safe_text in [
+        'จากข้อมูลที่คุณบันทึกไว้แล้วเดือนนี้มี 7 รายการค่ะ',
+        'หลังบันทึกรายจ่ายครบแล้ว ลองสรุปดูทุกสัปดาห์นะคะ',
+        'แนะนำให้ตั้งงบและจดบันทึกรายจ่ายทุกวัน เมื่อทำต่อเนื่องแล้วจะเห็นภาพชัด',
+        'การโอนเงินที่เกิดขึ้นแล้วในเดือนนี้ถือเป็นการย้ายกระเป๋า',
+        'You have saved 5,000 THB this month (20% savings rate).',
+        'Total amount saved so far is 25,000 THB.',
+    ]:
+        assert claims_execution(safe_text) is False, safe_text
+
+    for unsafe_text in [
+        'ฉันบันทึกให้เรียบร้อยแล้วค่ะ',
+        'บันทึกค่ากาแฟสำเร็จ',
+        'I have saved the transaction for you.',
+        'Entry deleted successfully.',
+    ]:
+        assert claims_execution(unsafe_text) is True, unsafe_text
+
+    assert claims_review('ถ้าอยากให้ช่วยตั้งงบ บอกได้เลยนะคะ แล้วค่อยพิมพ์ยืนยันภายหลัง') is False
+    assert claims_review('หากข้อมูลถูกต้อง พิมพ์ ยืนยัน เพื่อบันทึกได้เลยค่ะ') is True
+
+
+def test_output_limit_preserves_partial_answer_with_notice_and_targeted_prose_repair(assistant):
+    c, w, u, b, cid, wallet, cat, state, post, send = assistant
+    post(12000, 'กาแฟ')
+
+    # 1. output_limit with usable partial text (via SSE stream) preserves the streamed answer + appends actionable notice
+    long_partial = (
+        'สรุปภาพรวมการเงินของคุณตอนนี้ค่ะ รายจ่ายเดือนนี้อยู่ที่ 120.00 บาท '
+        'แนวทางแนะนำคือลองตั้งงบค่าอาหารไว้ที่ 3,000 บาทต่อเดือน และแบ่งออมเดือนละ 5,000 บาท'
+    )
+    sse_cut = (
+        'data: ' + json.dumps({'choices': [{'delta': {'content': long_partial}}]}) + '\n\n'
+        + 'data: ' + json.dumps({'choices': [{'delta': {}, 'finish_reason': 'length'}]}) + '\n\n'
+    )
+    state['responses'] = [
+        tool('fetch_finance', {'resource': 'summary'}),
+        httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=sse_cut),
+    ]
+    reply = send('ขอครบๆ และแนวทางหน่อย')
+    assert '3,000 บาท' in reply['content']
+    assert 'output tokens' in reply['content'] or 'max_tokens' in reply['content']
+
+    # 2. output_limit with empty visible text (cut inside <think>) returns SQL fallback + explicit notice
+    state['responses'] = [
+        tool('fetch_finance', {'resource': 'summary'}),
+        httpx.Response(200, json={'choices': [{'message': {'content': '<think>กำลังคิดยาวมากจนเต็มเพดาน'}, 'finish_reason': 'length'}]}),
+    ]
+    reply2 = send('สรุปยอดเดือนนี้แบบละเอียด')
+    assert 'สรุปยอดช่วง' in reply2['content']
+    assert 'max_tokens' in reply2['content']
+
+    # 3. Prose repair sends targeted feedback naming offending satang amount in system instruction without assistant prefill
+    state['responses'] = [
+        tool('fetch_finance', {'resource': 'summary'}),
+        {'content': 'เดือนนี้รายจ่ายของคุณคือ 12,000.00 บาทค่ะ'},
+        {'content': 'เดือนนี้รายจ่ายของคุณคือ 120.00 บาทค่ะ แนะนำเก็บออมเดือนละ 2,000 บาทนะคะ'},
+    ]
+    reply3 = send('สรุปรายจ่ายกับแนวทาง')
+    assert '120.00 บาท' in reply3['content'] and '2,000 บาท' in reply3['content']
+    repair_msgs = state['calls'][-1]['messages']
+    assert repair_msgs[0]['role'] == 'system'
+    assert '12,000.00' in repair_msgs[0]['content']
+    assert repair_msgs[-1]['role'] == 'tool'
+
+
+def test_diagnostics_whitelists_and_extended_timeout_bounds():
+    from app.ai_diagnostics import record
+    from app.schemas import ProviderInput
+
+    job = SimpleNamespace()
+    record(job, 'tool', tool='calculate', status='ok')
+    record(job, 'tool', tool='reconcile_statement', status='ok')
+    record(job, 'tool', tool='prepare_inbox_action', status='ok')
+    record(job, 'tool', tool='fetch_finance', status='ok', resources=['insights', 'inbox_proposals', 'statements'])
+    recorded_tools = [e.get('tool') for e in job._diagnostic_events]
+    assert {'calculate', 'reconcile_statement', 'prepare_inbox_action', 'fetch_finance'} <= set(recorded_tools)
+    assert job._diagnostic_events[-1]['resources'] == ['insights', 'inbox_proposals', 'statements']
+
+    assert ProviderInput(kind='ollama', model='gemma4:e4b', task='chat', timeout_seconds=300).timeout_seconds == 300
+    with pytest.raises(Exception):
+        ProviderInput(kind='ollama', model='gemma4:e4b', task='chat', timeout_seconds=301)
+
+
+
 

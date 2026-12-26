@@ -341,6 +341,10 @@ def test_markdown_links_and_thought_stripping():
 
     assert strip_thought_blocks('<thought>คิดในใจ</thought>สวัสดีค่ะ') == 'สวัสดีค่ะ'
     assert strip_thought_blocks('กำลังตอบ <|thought|>ยังไม่ปิด') == 'กำลังตอบ '
+    assert strip_thought_blocks('<think>วิเคราะห์ยอด</think>สรุปการเงินค่ะ') == 'สรุปการเงินค่ะ'
+    assert strip_thought_blocks('<thinking>step 1</thinking>ผลลัพธ์') == 'ผลลัพธ์'
+    assert strip_thought_blocks('<|channel>thought\nplan<channel|>คำตอบ') == 'คำตอบ'
+    assert strip_thought_blocks('prefilled thought</think>\nยอดสุทธิ 100 บาท') == 'ยอดสุทธิ 100 บาท'
 
 
 def test_active_stream_jobs_exclude_and_silent_reset_and_scoped_stop(tg_env):

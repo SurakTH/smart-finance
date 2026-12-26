@@ -59,6 +59,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
     reference_ids = caps.static_full_catalog
     repaired = False
     repairs = 0
+    prose_repairs = 0
     stage = 'thinking'
     active = set(getattr(job, '_assistant_toolkits', []))
     from .receipt_reader import current as receipt_current
@@ -165,6 +166,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
         # Enable live incremental streaming for normal prose replies; suppress preview only
         # when using Compact JSON-schema wrapping (where raw stream bytes are JSON wrapper).
         job._suppress_preview = bool(structured and not final)
+        job._stream_thoughts = bool(not sandbox and not job._suppress_preview and job.payload.get('conversation_id'))
 
         body = {'model': p.model, 'messages': request_messages(turns), **parameters(p), 'stream': True}
         if include_usage_supported and p.kind in ('openai', 'openrouter', 'groq', 'ollama', 'compatible'):
@@ -271,15 +273,35 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
             if sandbox:
                 raise
             direct = getattr(job, '_direct_evidence', None)
-            from .assistant_data import identity
+            from .assistant_data import identity, natural, fallback
             cache = getattr(job, '_read_cache', {})
             cached = bool(cache) and getattr(job, '_read_cache_actor', None) == identity(job)
             if not direct and not cached:
                 raise
             from .ai_errors import diagnose
-            record(job, 'provider_error', provider_id=p.id, error=diagnose(error), status='failed')
-            record(job, 'synthesis', status='limited', error=diagnose(error))
+            err_code = diagnose(error)
+            record(job, 'provider_error', provider_id=p.id, error=err_code, status='failed')
+            record(job, 'synthesis', status='limited', error=err_code)
             if direct:
+                partial = (getattr(error, 'partial_text', '') or '').strip()
+                if err_code in ('output_limit', 'timeout'):
+                    if len(partial) >= 40:
+                        try:
+                            validated = natural(job, partial, strict_numbers=(caps.name == 'compact'))
+                            note = (
+                                '\n\n---\n_หมายเหตุ: คำตอบถูกตัดเพราะถึงเพดาน output tokens ของโมเดล แนะนำเพิ่ม max_tokens หรือลดระดับ Thinking ในหน้าตั้งค่า AI_'
+                                if err_code == 'output_limit'
+                                else '\n\n---\n_หมายเหตุ: คำตอบถูกตัดเพราะเกินเวลารอ (Timeout) แนะนำเพิ่ม Timeout หรือลดระดับ Thinking ในหน้าตั้งค่า AI_'
+                            )
+                            return AssistantReply(validated + note)
+                        except ValueError:
+                            pass
+                    note = (
+                        '\n\n---\n_หมายเหตุ: โมเดลใช้ tokens เต็มเพดานระหว่างคิด/ตอบ จึงแสดงสรุปยอดจริงจากบัญชีแทน แนะนำเพิ่ม max_tokens หรือลดระดับ Thinking ในหน้าตั้งค่า AI_'
+                        if err_code == 'output_limit'
+                        else '\n\n---\n_หมายเหตุ: เกินเวลารอของโมเดลระหว่างสรุปคำตอบ จึงแสดงสรุปยอดจริงจากบัญชีแทน แนะนำเพิ่ม Timeout ในหน้าตั้งค่า AI_'
+                    )
+                    return AssistantReply(fallback(job) + note)
                 return finish()
             if task.kind == 'mutation':
                 return AssistantReply('ฉันอ่านข้อมูลที่เกี่ยวข้องได้แล้ว แต่ยังเตรียมร่างไม่สำเร็จค่ะ ยังไม่ได้บันทึกหรือแก้ข้อมูล')
@@ -347,22 +369,35 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                 try:
                     content = natural(job, answer.content, strict_numbers=(caps.name == 'compact'))
                 except ValueError as err:
-                    repairs += 1
+                    prose_repairs += 1
                     publish(job, 'reset_draft')
                     record(job, 'synthesis', status='invalid')
                     publish(job, 'progress', stage='repairing')
-                    if repairs >= 2:
-                        return AssistantReply(fallback(job))
+                    if prose_repairs >= 2:
+                        return AssistantReply(
+                            fallback(job)
+                            + '\n\n---\n_หมายเหตุ: แสดงสรุปข้อมูลจริงจากบัญชีแทน เนื่องจากข้อความสรุปไม่ผ่านการตรวจสอบความถูกต้องของตัวเลขหรือเงื่อนไขความปลอดภัย_'
+                        )
+                    offending = getattr(err, 'offending', [])
+                    reason = getattr(err, 'reason', '')
                     if str(err) == 'unverified_amount':
-                        turns.append({
-                            'role': 'system',
-                            'content': 'จำนวนเงินบาทในคำตอบก่อนหน้าไม่ตรงกับ facts หรือผล calculate ที่อ่านมา กรุณาอ้างยอดบาทจาก facts/calculate โดยตรง ห้ามแปลงหน่วยสตางค์ผิดหรือเดาตัวเลขเพิ่ม',
-                        })
+                        nums = ', '.join(offending) if offending else ''
+                        detail = (
+                            f'ตัวเลข ({nums} บาท) ในคำตอบก่อนหน้าดูเหมือนใช้หน่วยสตางค์แทนบาท'
+                            if reason == 'satang_confusion' and nums
+                            else f'ตัวเลขยอดบัญชี ({nums} บาท) ในคำตอบก่อนหน้าไม่ตรงกับข้อมูลจริงใน facts'
+                            if nums
+                            else 'จำนวนเงินบาทในคำตอบก่อนหน้าไม่ตรงกับ facts หรือผล calculate ที่อ่านมา'
+                        )
+                        correction = (
+                            f'{detail} กรุณาอ้างยอดบาทจาก facts/calculate โดยตรง ห้ามแปลงหน่วยสตางค์ผิด '
+                            '(ยังคงคำอธิบายและตัวเลขแนวทาง/เป้าหมายแนะนำได้ตามปกติ)'
+                        )
+                    elif reason == 'external_url':
+                        correction = 'บอกผลที่ผู้ใช้ถามพร้อมยอดรวมจริงจากข้อมูลที่อ่านมาให้ชัดเจน และตัดลิงก์ URL ภายนอกออก โดยไม่อ้างว่าบันทึก/แก้ไขสำเร็จแล้ว'
                     else:
-                        turns.append({
-                            'role': 'system',
-                            'content': 'บอกผลที่ผู้ใช้ถามพร้อมยอดรวมจริงจากข้อมูลที่อ่านมาให้ชัดเจน โดยไม่อ้างว่าบันทึก/แก้ไขสำเร็จแล้ว และไม่ใส่ลิงก์ URL ภายนอก',
-                        })
+                        correction = 'บอกผลที่ผู้ใช้ถามพร้อมยอดรวมจริงจากข้อมูลที่อ่านมาให้ชัดเจน โดยไม่อ้างว่าบันทึก/แก้ไขสำเร็จแล้ว และไม่ใส่ลิงก์ URL ภายนอก'
+                    turns.append({'role': 'system', 'content': correction})
                     continue
                 record(job, 'synthesis', status='ok')
                 return AssistantReply(content)

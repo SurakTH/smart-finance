@@ -269,7 +269,8 @@ def run(db, job):
     rows = db.scalars(select(Provider).where(Provider.workspace_id == job.workspace_id, Provider.task == 'chat', Provider.enabled.is_(True)).order_by(Provider.priority, Provider.id)).all()
     rows = [p for p in rows if (not selected or p.id == selected) and (p.kind == 'ollama' or options['cloud_enabled'])][:options['max_attempted_providers']]
     reason = 'no_provider'
-    deadline = time.monotonic() + 90
+    max_timeout = max((p.timeout_seconds for p in rows), default=45)
+    deadline = time.monotonic() + max(90, min(600, max_timeout * 2))
     budget = [0]
     for index, p in enumerate(rows):
         if case == 'receipt' and not p.supports_images:

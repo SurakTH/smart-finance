@@ -29,8 +29,8 @@ MESSAGES={
  'processing_failed':'เตรียมคำตอบไม่สำเร็จ กรุณาลองส่งข้อความอีกครั้ง',
 }
 class AIRequestError(ValueError):
-    def __init__(self,code,http_status=None,field=None):
-        self.code=code;self.http_status=http_status;self.field=field;super().__init__(code)
+    def __init__(self,code,http_status=None,field=None,partial_text=None):
+        self.code=code;self.http_status=http_status;self.field=field;self.partial_text=partial_text or '';super().__init__(code)
 
 FIELDS=('reasoning_content','reasoning_details','reasoning_effort','tool_call_id','tool_calls','max_completion_tokens','max_tokens','tool_choice','tools','messages','model','stream_options','stream')
 

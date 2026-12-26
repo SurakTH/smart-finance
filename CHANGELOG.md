@@ -1,5 +1,21 @@
 # Smart Finance releases
 
+## v0.3.1 — Smooth AI Streaming, Collapsible Thinking, Smart Guardrails & Extended Timeouts
+
+### Included
+
+- **Dual-Channel Streaming & Collapsible Thinking UI (Web Chat):** Separated reasoning streams (`kind="thought"`) from visible answer deltas (`kind="delta"`) with a streaming tag holdback parser supporting `<think>`, `<thinking>`, `<thought>`, `<|thought|>`, `<|channel>thought...<channel|>`, template-prefilled orphan `</think>`, and structured `reasoning_content` / `reasoning` / non-encrypted `reasoning_details`. Eliminated partial tag leaks (`<thi...` snap-back), immediately resets leaked tool-call preambles on `tool_calls`, deduplicates `.thinking` and `.stream-notice` status lines, coalesces high-frequency SSE frames via `requestAnimationFrame`, and adds an optional collapsible **"ดูวิธีคิด"** accordion (collapsed by default, persisted in active room session without DB migration, excluded from Copy Answer) with a topbar toggle (`sf-show-thinking`).
+- **Smart Numeric Guardrail & Non-Destructive Synthesis:** Upgraded Compact-mode `strict_numbers` (for small local models like `gemma4:e4b` and `qwen3.5:9b`) to block 100x satang-unit confusion and mismatched direct ledger claims while allowing advisory/target/budgeting baht amounts and ±1 baht rounded presentation. Fixed false positives in `claims_execution()` (Thai descriptive/advisory phrases and English savings `"saved"`) and `claims_review()` (hypothetical advice). Separated `prose_repairs` from tool `repairs` with targeted offending-amount feedback, and preserved validated partial answers with an actionable truncation notice when `output_limit` (`finish_reason == 'length'`) or `timeout` hits after SQL reads instead of silently overwriting the response with SQL fallback only.
+- **Extended Local-Model Timeouts:** Expanded `Provider.timeout_seconds` upper bound from `60s` to `300s` (5 min), scaled chat & AI Lab turn deadlines dynamically (`90s–600s`), raised `worker.py` `max_job_age` to `720s`, and raised Telegram `_watch_job_stream` deadline to `600s`.
+- **Telegram & Diagnostics Hardening:** Expanded Telegram `strip_thought_blocks()` to strip `<think>`, `<thinking>`, `<|channel>thought`, and orphan `</think>`, kept Telegram clean by ignoring `'thought'` preview frames (avoiding Telegram edit rate limits and 4,096-char message splitting), and added `calculate`, `reconcile_statement`, `prepare_inbox_action`, `insights`, `inbox_proposals`, and `statements` to `ai_diagnostics.py` whitelists.
+- **Verification:** Verified with 909/909 PostgreSQL 17 backend tests, 5/5 deployment helper tests, TypeScript check (`tsc --noEmit`), Next.js compilation, Desktop & Mobile Playwright E2E tests (including collapsible Thinking, topbar toggle, and status deduplication), and backup/restore verification.
+
+### Install or upgrade
+
+- No new database migration or `.env` schema changes compared to `v0.3.0`.
+- Prebuilt multi-arch (`linux/amd64` + `linux/arm64`) images are tagged on GHCR as `:v0.3.1`, `:0.3.1`, and `:latest` for use with `SF_IMAGE_TAG=v0.3.1 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build`.
+- Settings shows `Smart Finance v0.3.1` and the short commit SHA on CI builds.
+
 ## v0.3.0 — Telegram Pro UX, Mobile Web Chat Fix, Quick-Edit & Multi-Format Statements
 
 ### Included

@@ -9,7 +9,15 @@ UNPREPARED='ฉันยังสร้างร่างรายการไ�
 def claims_review(text):
     text=re.sub(r'```.*?```','',text,flags=re.S)
     plain=re.sub(r'[*_`“”"\'‘’]','',text)
-    return bool(re.search(r'(?:พิมพ์|ตอบ|ส่ง)\s*(?:คำว่า\s*)?ยืนยัน|(?:รายการ|แผน|ข้อเสนอ)(?:ที่)?\s*รอ(?:การ)?ยืนยัน|(?:รายการ|แผน|ข้อเสนอ)(?:ที่)?\s*รอ(?:การ)?การยืนยัน',plain))
+    if re.search(r'(?:รายการ|แผน|ข้อเสนอ)(?:ที่)?\s*รอ(?:การ)?ยืนยัน|(?:รายการ|แผน|ข้อเสนอ)(?:ที่)?\s*รอ(?:การ)?การยืนยัน',plain):
+        return True
+    for match in re.finditer(r'(?:พิมพ์|ตอบ|ส่ง)\s*(?:คำว่า\s*)?ยืนยัน',plain):
+        prefix=plain[max(0,match.start()-55):match.start()]
+        clause=re.split(r'[.!?\n]',prefix)[-1]
+        if re.search(r'(?:ถ้า|หาก)(?:อยาก|ต้องการ|สนใจ)[^.!?\n]{0,45}$|ค่อย(?:ตรวจ(?:สอบ)?(?:และ)?)?\s*$|ในภายหลัง|ภายหลัง',clause):
+            continue
+        return True
+    return False
 
 PARTIAL_REPAIR=(
     'คำตอบที่กำลังจะส่งสัญญาว่าจะทำร่าง แต่ยังไม่มีร่างในระบบ '

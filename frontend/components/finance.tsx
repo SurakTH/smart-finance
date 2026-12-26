@@ -63,6 +63,7 @@ import {
   Check,
   Ghost,
   ChevronDown,
+  Brain,
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { ChatHistory } from "./chat-history";
@@ -311,6 +312,9 @@ export default function Finance() {
   const [chatPreview, setChatPreview] = useState("");
   const [chatUploadError,setChatUploadError]=useState("");
   const [draggingImage,setDraggingImage]=useState(false),[showLatest,setShowLatest]=useState(false),[copiedMessage,setCopiedMessage]=useState("");
+  const [showThinking,setShowThinking]=useState(true);
+  useEffect(()=>{try{const saved=localStorage.getItem('sf-show-thinking');if(saved==='0')setShowThinking(false);}catch{}},[]);
+  function toggleShowThinking(){setShowThinking(old=>{const next=!old;try{localStorage.setItem('sf-show-thinking',next?'1':'0');}catch{}return next;});}
   const imageDragDepth=useRef(0),copyTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
   useEffect(()=>()=>{if(copyTimer.current)clearTimeout(copyTimer.current);},[]);
   function attachChatFiles(files:File[]) {
@@ -470,8 +474,8 @@ export default function Finance() {
     if(wid&&cid)loadChat(cid,true).catch(e=>{if(selectedCid.current===cid)setError(e.message);});
   },[wid,cid,focusMessage]);
   const liveContext=useRef('');liveContext.current=wid+cid+focusMessage;
-  const {draft:liveDraft,streamNotice,stopPreview,streamConnected}=useChatStream(wid,cid,isChat&&!focusMessage,messages.filter(m=>m.role==='assistant').at(-1)?.id||'',async()=>{await loadChat(cid);await refresh();});
-  useLayoutEffect(()=>{const el=chatScroll.current;if(el&&liveDraft&&followBottom.current&&!focusMessage)el.scrollTop=el.scrollHeight;},[liveDraft?.text,focusMessage]);
+  const {draft:liveDraft,completedThoughts,streamNotice,stopPreview,streamConnected}=useChatStream(wid,cid,isChat&&!focusMessage,messages.filter(m=>m.role==='assistant').at(-1)?.id||'',async()=>{await loadChat(cid);await refresh();});
+  useLayoutEffect(()=>{const el=chatScroll.current;if(el&&liveDraft&&followBottom.current&&!focusMessage)el.scrollTop=el.scrollHeight;},[liveDraft?.text,liveDraft?.thought,focusMessage]);
   const [stoppingJob,setStoppingJob]=useState('');
   const chatJob=jobs.find(j=>j.conversation_id===cid);
   const activeJob=chatJob?.status==='pending'?chatJob.id:liveDraft?.job;
@@ -870,7 +874,7 @@ export default function Finance() {
                 {draggingImage&&<div className="chat-drop-overlay" role="status"><Paperclip size={30}/><strong>วางรูปที่นี่</strong><span>ดูตัวอย่างก่อนส่ง · ครั้งละ 1 รูป</span></div>}
                 <header className="chat-topbar">
                   <div><Link href="/" className="icon-button chat-back" aria-label="กลับหน้าการเงิน"><ArrowLeft size={21} /></Link><button ref={historyToggle} className="icon-button" aria-label="เปิดประวัติการสนทนา" aria-expanded={historyOpen} aria-controls="chat-history" onClick={() => setHistoryOpen(!historyOpen)}><Menu size={22} /></button><strong>Finance AI<span>{workspaces.find(w=>w.id===wid)?.name || 'ผู้ช่วยการเงินของคุณ'}</span></strong></div>
-                  <div><span className={"privacy-pill"+((selectedRoom?.temporary||(!cid&&temporary))?" is-temporary":"")}>{(selectedRoom?.temporary||(!cid&&temporary))?<><Ghost size={15}/>ชั่วคราว</>:<><MessageSquare size={15}/>เก็บประวัติ</>}</span><button className="icon-button" aria-label="เริ่มบทสนทนาใหม่" disabled={busy} onClick={newChat}><Plus size={23} /></button></div>
+                  <div><button type="button" className={"thinking-toggle"+(showThinking?" is-active":"")} aria-pressed={showThinking} aria-label={showThinking?"ซ่อนวิธีคิดของ AI":"แสดงวิธีคิดของ AI"} title={showThinking?"ซ่อนกล่องวิธีคิดของ AI":"แสดงกล่องวิธีคิดของ AI"} onClick={toggleShowThinking}><Brain size={15}/><span>วิธีคิด</span></button><span className={"privacy-pill"+((selectedRoom?.temporary||(!cid&&temporary))?" is-temporary":"")}>{(selectedRoom?.temporary||(!cid&&temporary))?<><Ghost size={15}/>ชั่วคราว</>:<><MessageSquare size={15}/>เก็บประวัติ</>}</span><button className="icon-button" aria-label="เริ่มบทสนทนาใหม่" disabled={busy} onClick={newChat}><Plus size={23} /></button></div>
                 </header>
                 {renaming&&<form className="chat-rename-form" onSubmit={e=>{e.preventDefault();run(async()=>{await api(base+'/conversations/'+cid+'/rename',{title:roomTitle.trim()});setRenaming(false);await refresh();});}}><label>ชื่อบทสนทนา<input aria-label="ชื่อบทสนทนา" value={roomTitle} onChange={e=>setRoomTitle(e.target.value)} maxLength={100} required autoFocus disabled={busy}/></label><Button type="submit" size="sm" disabled={busy||!roomTitle.trim()}>บันทึกชื่อ</Button><button className="icon-button" aria-label="ยกเลิกเปลี่ยนชื่อแชท" type="button" disabled={busy} onClick={()=>setRenaming(false)}><X size={18}/></button></form>}
                 {focusMessage&&<div className="chat-focus-banner"><span>ส่วนของบทสนทนาที่ตรงคำค้น</span><button onClick={()=>setFocusMessage('')}>ดูข้อความล่าสุด</button></div>}
@@ -880,6 +884,7 @@ export default function Finance() {
                     {messages.length ? messages.map((m) => <div id={"chat-message-"+m.id} className={"message " + m.role+(focusMessage===m.id?" search-focus":"")} key={m.id}>
                       <span className="message-author">{m.role === "user" ? "คุณ" : <><Sparkles size={17} /> Finance AI{m.content&&<button className="copy-chat-answer" type="button" aria-label={copiedMessage===m.id?"คัดลอกคำตอบแล้ว":"คัดลอกคำตอบ"} title="คัดลอกคำตอบ" onClick={()=>void copyAnswer(m)}>{copiedMessage===m.id?<><Check size={15}/><span>คัดลอกแล้ว</span></>:<Copy size={15}/>}</button>}</>}</span>
                       {m.attachment_id && <a href={"/api" + base + "/attachments/" + m.attachment_id} target="_blank" rel="noreferrer"><img className="chat-image" src={"/api" + base + "/attachments/" + m.attachment_id} alt="รูปที่แนบในบทสนทนา" loading="lazy" onLoad={() => { const el = chatScroll.current; if (el && followBottom.current && !focusMessage) el.scrollTop = el.scrollHeight; }} /></a>}
+                      {m.role === "assistant" && showThinking && completedThoughts[m.id] && <details className="chat-thinking"><summary><Brain size={14} /> ดูวิธีคิด</summary><pre className="chat-thinking-body">{completedThoughts[m.id]}</pre></details>}
                       {m.content && <ChatMarkdown text={m.role==='assistant'?m.content.replace(/\n\nรหัสทางเลือก:\nยืนยัน [A-F0-9]{8}\n$/,''):m.content}/>}
                       {m.role==='assistant'&&<ChatEvidence wid={wid} items={m.references}/>}
                       {m.role === "assistant" && m.content.includes("AI Inbox") && <Link className="inbox-result" href="/inbox">เปิด AI Inbox เพื่อตรวจสอบ <ArrowUpRight size={16} /></Link>}
@@ -888,9 +893,8 @@ export default function Finance() {
                       <div className="chat-suggestions">{[{icon: Wallet, text: "ตอนนี้ฉันมีเงินเท่าไร?", detail: "ดูยอดสะสมจากบัญชีของคุณ"}, {icon: Paperclip, text: "อยากบันทึกจากสลิป", detail: "แนบรูป แล้วตรวจร่างก่อนยืนยัน"}, {icon: ChartNoAxesCombined, text: "เดือนนี้ใช้กับอะไรเยอะสุด?", detail: "ให้ช่วยอ่านและอธิบายข้อมูล"}, {icon: ArrowLeftRight, text: "เทียบรายจ่ายกับเดือนก่อนให้หน่อย", detail: "ดูว่าอะไรเพิ่มขึ้นหรือลดลง"}].map((prompt) => <button key={prompt.text} onClick={() => { if (chatInput.current) { chatInput.current.value = prompt.text; setChatText(prompt.text); chatInput.current.focus(); } }}><prompt.icon size={22} /><strong>{prompt.text}</strong><span>{prompt.detail}</span><ArrowUpRight size={16} /></button>)}</div>
                     </div>}
                     {!focusMessage&&!liveDraft&&(pendingAction||clarification)&&<ChatDraftCard pendingAction={pendingAction} clarification={clarification} accounts={accounts} busy={busy||chatPending} onDecide={decideAction} onPickChoice={pickChoice} onUpdateAction={updateAction}/>}
-                    {liveDraft?.text&&<div className="message assistant live-answer" aria-label="คำตอบที่กำลังทยอยแสดง"><span className="message-author"><Sparkles size={17}/> Finance AI <small>กำลังตอบ · ยังไม่สมบูรณ์</small></span><ChatMarkdown text={liveDraft.text}/></div>}
-                    {streamNotice&&<p className="stream-notice" role="status">{streamNotice}</p>}
-                    {(busy || chatPending || liveDraft) && !liveDraft?.text && messages.length > 0 && <div className="thinking" role="status"><span /><span /><span /> {streamNotice || "กำลังเตรียมคำตอบ"}</div>}
+                    {(liveDraft?.text || (showThinking && liveDraft?.thought)) && <div className="message assistant live-answer" aria-label="คำตอบที่กำลังทยอยแสดง"><span className="message-author"><Sparkles size={17}/> Finance AI <small>{liveDraft.text ? "กำลังตอบ · ยังไม่สมบูรณ์" : "กำลังคิด…"}</small></span>{showThinking && liveDraft.thought && <details className="chat-thinking"><summary><Brain size={14}/> {liveDraft.text ? "ดูวิธีคิด" : "กำลังคิด… (คลิกดูวิธีคิด)"}</summary><pre className="chat-thinking-body">{liveDraft.thought}</pre></details>}{liveDraft.text && <ChatMarkdown text={liveDraft.text}/>}</div>}
+                    {(busy || chatPending || liveDraft) && !liveDraft?.text && messages.length > 0 ? <div className="thinking" role="status"><span className="thinking-dot" /><span className="thinking-dot" /><span className="thinking-dot" /><span className={streamNotice ? "thinking-label stream-notice" : "thinking-label"}>{streamNotice || "กำลังเตรียมคำตอบ"}</span></div> : streamNotice && <p className="stream-notice" role="status">{streamNotice}</p>}
                   </div>
                 </div>
                 <div className="chat-composer-dock">

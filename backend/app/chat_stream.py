@@ -14,7 +14,7 @@ from .security import digest, redis
 MAX_TEXT = 16000
 SSE_LIFETIME_SECONDS = 300
 AUTH_CACHE_TTL_SECONDS = 5.0
-ALLOWED_KINDS = frozenset({'start', 'delta', 'progress', 'reset_draft', 'done', 'failed', 'stopping', 'cancelled'})
+ALLOWED_KINDS = frozenset({'start', 'delta', 'thought', 'progress', 'reset_draft', 'done', 'failed', 'stopping', 'cancelled'})
 
 
 def channel(wid, cid):

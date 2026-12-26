@@ -56,7 +56,7 @@ class ProviderInput(BaseModel):
     name: str = Field(default='', max_length=100)
     endpoint: str = Field(default='', max_length=500)
     enabled: bool = True
-    timeout_seconds: int = Field(default=20, ge=5, le=60)
+    timeout_seconds: int = Field(default=20, ge=5, le=300)
     retries: int = Field(default=1, ge=0, le=2)
     max_tokens: int = Field(default=1200, ge=0, le=2_147_483_647, strict=True)
     temperature: int = Field(default=10, ge=0, le=200)

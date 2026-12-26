@@ -378,7 +378,7 @@ async def _watch_job_stream(bot, tid: int, placeholder_mid: int, meta: dict):
     last_edit = 0.0
     last_typing = time.monotonic()
     last_rendered = status_label
-    deadline = time.monotonic() + 180
+    deadline = time.monotonic() + 600
 
     async def maybe_edit(force=False):
         nonlocal last_edit, last_rendered
@@ -442,6 +442,8 @@ async def _watch_job_stream(bot, tid: int, placeholder_mid: int, meta: dict):
                             else:
                                 draft_text += delta
                             await maybe_edit()
+                        elif kind == 'thought':
+                            pass
                         elif kind == 'reset_draft':
                             draft_text = ''
                             await maybe_edit(force=True)

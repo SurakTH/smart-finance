@@ -159,7 +159,8 @@ def call_model(db, job):
 
     messages = request_messages(messages)
     providers = providers[:options['max_attempted_providers']]
-    deadline = time.monotonic() + 90
+    max_timeout = max((p.timeout_seconds for p in providers), default=45)
+    deadline = time.monotonic() + max(90, min(600, max_timeout * 2))
     read_budget = [0]
     client = None
 

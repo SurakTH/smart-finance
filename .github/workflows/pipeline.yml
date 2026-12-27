@@ -42,7 +42,9 @@ jobs:
           python3 -m unittest discover -s scripts/tests -v
           bash -n scripts/deploy.sh scripts/backup.sh scripts/backup_offsite.sh scripts/check_operations.sh
       - name: Prepare ephemeral configuration
-        run: python3 scripts/configure.py
+        run: |
+          python3 scripts/configure.py
+          docker compose --project-directory . --env-file .env -f deploy/docker-compose.standalone.yml config -q
       - name: Build cached images and start isolated app
         env:
           SF_BUILD_SHA: ${{ github.sha }}
@@ -84,7 +86,7 @@ jobs:
           npx playwright test --project=desktop --output=../artifacts/browser-tests/desktop
           # The isolated proxy shares one login limit across all browser clients.
           (cd .. && docker compose exec -T redis sh -c \
-            'redis-cli --scan --pattern "login:*" | xargs -r redis-cli UNLINK >/dev/null')
+            'if [ -n "$REDIS_PASSWORD" ]; then export REDISCLI_AUTH="$REDIS_PASSWORD"; fi; redis-cli --scan --pattern "login:*" | xargs -r redis-cli UNLINK >/dev/null')
           npx playwright test --project=mobile --output=../artifacts/browser-tests/mobile
       - name: Backup and restore verification
         run: |

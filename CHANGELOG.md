@@ -1,5 +1,19 @@
 # Smart Finance releases
 
+## v0.3.4 — Standalone Docker Compose Guide, Env Hardening & Version Sync
+
+### Included
+
+- **Standalone Docker Compose:** Added [`deploy/docker-compose.standalone.yml`](deploy/docker-compose.standalone.yml) using Docker Compose v2.24.4+ inline `configs:` for Caddy so users can deploy Smart Finance with a single `docker-compose.yml` + `.env` (no `git clone` required; works directly in CLI, Portainer, and Dockge). Validated automatically in CI via `docker compose config -q`.
+- **Docker Compose Documentation:** Expanded `README.md` with standalone quickstart, copy-paste YAML for Portainer/Dockge, optional profiles (`telegram`, `local-ai`), reverse proxy / HTTPS guidance (`TRUSTED_PROXY_IPS`, `compose.https.yaml`, `APP_DOMAIN`), upgrade, and PostgreSQL backup commands.
+- **`.env.example` & Secret Generation:** Reorganized `.env.example` with documented defaults and added `SF_IMAGE_TAG` and `APP_DOMAIN`. Updated `scripts/configure.py` to also auto-generate `REDIS_PASSWORD` for new installations, aligned the default `TRUSTED_PROXY_IPS` fallback in `backend/Dockerfile` to `127.0.0.1,172.16.0.0/12`, and updated the CI Playwright rate-limit reset command to authenticate with `REDISCLI_AUTH` when `REDIS_PASSWORD` is set.
+- **Version Sync:** Bumped `backend/app/main.py`, `frontend/package.json`, and `frontend/package-lock.json` to `0.3.4` so the in-app version badge matches the release tag.
+
+### Install or upgrade
+
+- No database migrations or breaking `.env` changes compared to `v0.3.3` (existing `.env` files continue to work without modification).
+- Prebuilt multi-arch (`linux/amd64` + `linux/arm64`) public images are tagged on GHCR as `:v0.3.4`, `:0.3.4`, and `:latest`.
+
 ## v0.3.3 — Public Open-Source Release & Decoupled Deployment
 
 ### Included

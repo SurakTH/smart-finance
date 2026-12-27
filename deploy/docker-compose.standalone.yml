@@ -1,0 +1,205 @@
+# Standalone Smart Finance Docker Compose (no git clone required).
+# Requires Docker Compose v2.24.4+ (inline Caddyfile config).
+# Usage:
+#   curl -fsSLO https://raw.githubusercontent.com/SurakTH/smart-finance/main/deploy/docker-compose.standalone.yml
+#   mv docker-compose.standalone.yml docker-compose.yml
+#   curl -fsSL https://raw.githubusercontent.com/SurakTH/smart-finance/main/.env.example -o .env
+#   # Fill POSTGRES_PASSWORD, ENCRYPTION_KEY, and REDIS_PASSWORD in .env (see README.md).
+#   docker compose pull && docker compose up -d --wait --wait-timeout 180
+#   docker compose exec api python -m app.bootstrap
+name: smart-finance
+
+x-backend: &backend
+  image: ${BACKEND_IMAGE:-ghcr.io/surakth/smart-finance/backend:${SF_IMAGE_TAG:-latest}}
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://finance:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/finance
+    REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+    ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+    TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-127.0.0.1,172.16.0.0/12}
+    AI_PRIVATE_ENDPOINTS: ${AI_PRIVATE_ENDPOINTS:-auto}
+    AI_ALLOWED_HOSTS: ${AI_ALLOWED_HOSTS:-}
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  pids_limit: 256
+  mem_limit: 1g
+  extra_hosts: ['host.docker.internal:host-gateway']
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: finance
+      POSTGRES_USER: finance
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [internal]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U finance -d finance]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --save 60 1 --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
+        else
+          exec redis-server --save 60 1 --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction
+        fi
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    volumes: [redisdata:/data]
+    networks: [internal]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 256m
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$REDIS_PASSWORD" ]; then
+            REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping
+          else
+            redis-cli ping
+          fi
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: [alembic, upgrade, head]
+    networks: [internal]
+    restart: 'no'
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  api:
+    <<: *backend
+    networks: [edge, internal]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      retries: 10
+
+  worker:
+    <<: *backend
+    command: [python, -m, app.worker]
+    networks: [internal]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -m, app.worker_health]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+  telegram:
+    <<: *backend
+    profiles: [telegram]
+    command: [python, -m, app.bot]
+    networks: [internal]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import pathlib, time; cmd = pathlib.Path('/proc/1/cmdline').read_text(errors='ignore'); hb = pathlib.Path('/tmp/sf-telegram-heartbeat'); assert 'app.bot' in cmd and hb.exists() and (time.time() - hb.stat().st_mtime) < 120"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: [local-ai]
+    volumes: [ollamadata:/root/.ollama]
+    networks: [internal]
+    restart: unless-stopped
+
+  web:
+    image: ${WEB_IMAGE:-ghcr.io/surakth/smart-finance/web:${SF_IMAGE_TAG:-latest}}
+    environment:
+      API_INTERNAL_URL: http://api:8000
+    networks: [edge]
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: 768m
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/offline.html').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      api: {condition: service_healthy}
+
+  proxy:
+    image: caddy:2-alpine
+    ports: ['${BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-8080}:80']
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    networks: [edge]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 128
+    mem_limit: 256m
+    healthcheck:
+      test: [CMD-SHELL, "wget -q --spider http://127.0.0.1:80/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    depends_on:
+      web: {condition: service_healthy}
+
+configs:
+  caddyfile:
+    content: |
+      {
+          servers {
+              trusted_proxies static private_ranges
+          }
+      }
+
+      :80 {
+          request_body {
+              max_size 10MB
+          }
+          handle_path /api/* {
+              reverse_proxy api:8000
+          }
+          handle {
+              reverse_proxy web:3000
+          }
+          header {
+              ?X-Content-Type-Options nosniff
+              ?Referrer-Policy no-referrer
+              ?X-Frame-Options DENY
+          }
+      }
+
+networks:
+  edge: {}
+  internal: {}
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+  ollamadata: {}

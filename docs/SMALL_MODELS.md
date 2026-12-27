@@ -290,7 +290,7 @@ Chrome ขนาดมือถือผ่านเคสแท็กซี่:
 
 ## ปรับแต่ง Harness v0.2.0 และผลทดสอบโมเดลจริง (25 ธันวาคม 2026)
 
-ทดสอบด้วย local Docker backend stack (PostgreSQL 17 + Redis 7) และ Ollama (`http://192.168.25.20:11434`) โดยใช้ข้อมูลสังเคราะห์ล้วน (`cloud_enabled=false`, `demo_fallback=false`, `max_attempted_providers=1`, `temperature=0.1`, `max_tokens=4096`)
+ทดสอบด้วย local Docker backend stack (PostgreSQL 17 + Redis 7) และ Ollama (`http://192.168.1.20:11434`) โดยใช้ข้อมูลสังเคราะห์ล้วน (`cloud_enabled=false`, `demo_fallback=false`, `max_attempted_providers=1`, `temperature=0.1`, `max_tokens=4096`)
 
 ### การแก้ไขสำคัญใน Hybrid Harness (รอบที่ 1 และ 2)
 

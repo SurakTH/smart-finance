@@ -1,5 +1,19 @@
 # Smart Finance releases
 
+## v0.3.3 — Public Open-Source Release & Decoupled Deployment
+
+### Included
+
+- **Open-Source License:** Added the [MIT License](LICENSE) for public distribution and contribution.
+- **Public CI/CD Hardening:** Removed self-hosted runner and SSH production deployment jobs from `.github/workflows/pipeline.yml` so all public CI jobs (`verify`, `build-images`, `publish`) run exclusively on GitHub-hosted runners. Updated `build-images`/`publish` to use `vars.BUILD_ARCH` (defaulting to `arm64`).
+- **Release Dispatch:** Updated `.github/workflows/release.yml` to gate multi-arch GHCR release publishing on the CI `publish` job (covering `verify` and `build-images`) and optionally emit a `release-published` `repository_dispatch` event to a private deployment repository when `DEPLOY_DISPATCH_TOKEN` and `DEPLOY_OPS_REPO` secrets are configured.
+- **Release-Tag Deployment Support & Docs Cleanup:** Added optional `DEPLOY_IMAGE_REF` validation to `scripts/deploy_local.py` (defaulting to `GITHUB_SHA`) so downstream private deployment workflows can pull multi-arch release tags cleanly while archiving the exact commit SHA. Updated `README.md`, `docs/CICD.md`, and sanitized example IP addresses and paths in documentation and tests.
+
+### Install or upgrade
+
+- No application code, database migration, or `.env` changes compared to `v0.3.2`.
+- Prebuilt multi-arch (`linux/amd64` + `linux/arm64`) public images are published on GHCR as `:v0.3.3`, `:0.3.3`, and `:latest` for use with `SF_IMAGE_TAG=v0.3.3 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build`.
+
 ## v0.3.2 — Deep Audit Hardening, Concurrency Stability & Surgical Frontend Refactor
 
 ### Included

@@ -24,6 +24,7 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@v3
       - name: Assemble multi-arch GHCR images and publish GitHub Release
+        id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REGISTRY_USER: ${{ github.actor }}
@@ -85,7 +86,7 @@ jobs:
             done <<< "$changed"
             return 0
           }
-          report pending 'Waiting for the production pipeline for this release.' "$workflow_url"
+          report pending 'Waiting for CI verification and image publish for this release.' "$workflow_url"
           require_main
           awk -v tag="$tag" '
             index($0, "## " tag) == 1 && (length($0) == length("## " tag) || substr($0, length("## " tag) + 1, 1) == " ") { show=1; next }
@@ -108,9 +109,9 @@ jobs:
                   exit 1
                 fi
                 healthy=$(gh api "repos/$repo/actions/runs/$run_id/jobs?per_page=100" \
-                  --jq 'any(.jobs[]; (.name == "deploy-home" or .name == "deploy") and .conclusion == "success")')
+                  --jq 'any(.jobs[]; .name == "publish" and .conclusion == "success")')
                 if [[ "$healthy" != true ]]; then
-                  echo "Production deployment did not succeed: $run_url" >&2
+                  echo "Image publish job did not succeed: $run_url" >&2
                   exit 1
                 fi
                 deploy_url=$run_url
@@ -130,7 +131,7 @@ jobs:
                 continue
               fi
               healthy=$(gh api "repos/$repo/actions/runs/$run_id/jobs?per_page=100" \
-                --jq 'any(.jobs[]; (.name == "deploy-home" or .name == "deploy") and .conclusion == "success")')
+                --jq 'any(.jobs[]; .name == "publish" and .conclusion == "success")')
               if [[ "$healthy" == true ]]; then
                 deploy_url=$run_url
                 image_sha=$candidate_sha
@@ -145,7 +146,7 @@ jobs:
             sleep 10
           done
           if [[ -z "$deploy_url" || -z "$image_sha" ]]; then
-            echo 'Timed out waiting for a healthy production deployment' >&2
+            echo 'Timed out waiting for a healthy CI and image publish run' >&2
             exit 1
           fi
 
@@ -200,7 +201,7 @@ jobs:
             printf -- '- `ghcr.io/%s/backend:%s` (also `:%s`%s)\n' "$repo_lower" "$tag" "$version" "$([[ "$tag" != *-* ]] && printf ', `:latest`' || true)"
             printf -- '- `ghcr.io/%s/web:%s` (also `:%s`%s)\n' "$repo_lower" "$tag" "$version" "$([[ "$tag" != *-* ]] && printf ', `:latest`' || true)"
             printf '\n```bash\nSF_IMAGE_TAG=%s docker compose -f compose.yaml -f compose.release.yaml pull\nSF_IMAGE_TAG=%s docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait\n```\n' "$tag" "$tag"
-            printf '\n[Verified production deployment](%s) (image commit `%s`)\n' "$deploy_url" "${image_sha:0:7}"
+            printf '\n[Verified CI & image publish](%s) (image commit `%s`)\n' "$deploy_url" "${image_sha:0:7}"
           } >> "$notes"
 
           release_args=(--repo "$repo" --verify-tag --title "Smart Finance $tag" --notes-file "$notes")
@@ -213,3 +214,28 @@ jobs:
           release_url=$(gh release view "$tag" --repo "$repo" --json url --jq '.url')
           report success 'Multi-arch Docker images published and GitHub Release created.' "$release_url"
           echo "Published $release_url from $commit (images from $image_sha) after $deploy_url"
+          {
+            printf 'tag=%s\n' "$tag"
+            printf 'commit=%s\n' "$commit"
+            printf 'image_sha=%s\n' "$image_sha"
+          } >> "$GITHUB_OUTPUT"
+      - name: Notify private deployment repository (optional)
+        env:
+          DEPLOY_DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
+          DEPLOY_OPS_REPO: ${{ secrets.DEPLOY_OPS_REPO }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+          RELEASE_IMAGE_SHA: ${{ steps.release.outputs.image_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${DEPLOY_DISPATCH_TOKEN:-}" || -z "${DEPLOY_OPS_REPO:-}" ]]; then
+            echo 'No private deployment dispatch configured; skipping.'
+            exit 0
+          fi
+          GH_TOKEN="$DEPLOY_DISPATCH_TOKEN" gh api -X POST "repos/$DEPLOY_OPS_REPO/dispatches" \
+            -f event_type="release-published" \
+            -f "client_payload[tag]=$RELEASE_TAG" \
+            -f "client_payload[commit_sha]=$RELEASE_COMMIT" \
+            -f "client_payload[image_sha]=$RELEASE_IMAGE_SHA"
+          echo "Dispatched release-published for $RELEASE_TAG."

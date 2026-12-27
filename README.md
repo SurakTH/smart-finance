@@ -4,6 +4,7 @@
   <p><strong>A finance assistant you can talk to in Thai and run on your own server.</strong></p>
   <p>Ask where your money went, turn a payment slip into a draft, or update a budget from chat. Review every change before it reaches your books.</p>
   <a href="https://github.com/SurakTH/smart-finance/actions/workflows/pipeline.yml"><img src="https://github.com/SurakTH/smart-finance/actions/workflows/pipeline.yml/badge.svg" alt="Smart Finance CI status" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
 </div>
 
 [Meet the assistant](#meet-the-assistant) · [Explore the app](#explore-the-app) · [How it works](#how-it-works) · [Install](#install) · [Release notes](CHANGELOG.md) · [คู่มือภาษาไทย](docs/README.md)
@@ -88,7 +89,7 @@ Smart Finance supports THB. Receipt extraction can misread fields and cannot ver
 
 ## Install
 
-Requires Git, Python 3 and Docker with Compose v2.24.4 or newer. Clone with an account that has access if the repository is private.
+Requires Git, Python 3 and Docker with Compose v2.24.4 or newer.
 
 ### Option A: Build from source (development / local customization)
 
@@ -106,10 +107,8 @@ docker compose exec api python -m app.bootstrap
 git clone https://github.com/SurakTH/smart-finance.git
 cd smart-finance
 python3 scripts/configure.py
-# Required if GHCR packages are private (use a PAT with read:packages):
-# docker login ghcr.io
-SF_IMAGE_TAG=v0.3.2 docker compose -f compose.yaml -f compose.release.yaml pull
-SF_IMAGE_TAG=v0.3.2 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait --wait-timeout 180
+SF_IMAGE_TAG=v0.3.3 docker compose -f compose.yaml -f compose.release.yaml pull
+SF_IMAGE_TAG=v0.3.3 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait --wait-timeout 180
 docker compose -f compose.yaml -f compose.release.yaml exec api python -m app.bootstrap
 ```
 
@@ -118,3 +117,7 @@ Omit `SF_IMAGE_TAG` (or set it in `.env`) to track the latest published release 
 Open [localhost:8080](http://localhost:8080) and sign in with the account you created during setup. To configure full AI behavior, go to **บริการทั้งหมด → ศูนย์ตั้งค่า AI**, add a connection and select a Chat model that supports tools. Enable image support for a vision-capable Chat model or configure a separate Extract profile for AI Inbox.
 
 [คู่มือภาษาไทย](docs/README.md) · [Verification](docs/VERIFICATION.md) · [Roadmap](docs/ROADMAP.md)
+
+## License
+
+Smart Finance is licensed under the [MIT License](LICENSE).

@@ -1,32 +1,40 @@
 # GitHub CI/CD
 
-## Deploy อัตโนมัติบน Ubuntu หรือ VPS
+## Deploy อัตโนมัติผ่าน Private Ops Repo (แนะนำสำหรับ Public Repo)
 
-หลังเปิดใช้: push main → ทดสอบบน GitHub → publish images → runner บน Ubuntu ดึง images ของ commit เดียวกัน → สำรองฐานข้อมูล → migrate/เปิดแอป → ตรวจ health ไม่ build บน server และไม่ต้อง pull เอง ไม่มีการเปิด SSH จากอินเทอร์เน็ต; runner เป็นตัวเชื่อมออกไป GitHub
+เพื่อความปลอดภัย **ห้ามผูก self-hosted runner กับ Public Repository** เพราะ PR จากภายนอกหรือการตั้งค่า workflow ผิดพลาดอาจเข้าถึงเครื่องเซิร์ฟเวอร์และเปิดเผย deployment logs สู่สาธารณะได้
 
-1. เปิด repo → Settings → Actions → Runners → New self-hosted runner → Linux / ARM64 หรือ x64 ตามเครื่อง แล้วคัดลอกคำสั่ง Download และ Configure จาก GitHub ไปรันบน Ubuntu ด้วย user ที่เรียก Docker ได้ เช่น `ubuntu` บน VPS ใช้โฟลเดอร์ runner แยก เช่น `~/actions-runner` ไม่ติดตั้งในโฟลเดอร์แอป เมื่อ Configure ถาม additional labels ให้ใส่ **`smart-finance`** ไม่ต้องส่ง registration token ให้ผู้อื่น
-2. ในโฟลเดอร์ runner ที่ Configure เสร็จแล้ว เปิดเป็น service:
+สถาปัตยกรรมที่แนะนำคือแยกหน้าที่ออกเป็น 2 repo:
+
+1. **Public Repo (repo นี้):** รันเฉพาะ `verify` → `build-images` → `publish` บน GitHub-hosted runners และออก Release + multi-arch GHCR images (`linux/amd64` + `linux/arm64`) ผ่าน `.github/workflows/release.yml`
+2. **Private Ops Repo (repo ส่วนตัวแยก):** ผูก self-hosted runner label **`smart-finance`** และรับ event `repository_dispatch` (`release-published`) เมื่อมีการออก release tag (`v*.*.*`) หรือสั่ง deploy ด้วยมือผ่าน `workflow_dispatch`
+
+ขั้นตอนตั้งค่า:
+
+1. สร้าง Private repository แยก (เช่น `<owner>/smart-finance-deploy`) แล้วลงทะเบียน self-hosted runner บน Ubuntu ที่โฟลเดอร์แยก เช่น `~/actions-runner` (ไม่ติดตั้งในโฟลเดอร์แอป) พร้อม label **`smart-finance`**:
 
    ```sh
    sudo ./svc.sh install "$(whoami)"
    sudo ./svc.sh start
    ```
 
-   ตรวจ GitHub หน้า Runners ให้ขึ้น **Idle** runner นี้มีสิทธิ์ Docker และอ่าน config ของแอปได้ จึงใช้กับ repo ส่วนตัวที่ไว้ใจและเฉพาะ deploy main; verify/PR ยังรันบน GitHub-hosted Ubuntu
-3. Repo → Settings → Secrets and variables → Actions → **Variables** → New repository variable เพิ่ม:
+2. ใน Private Ops Repo → Settings → Secrets and variables → Actions → **Variables** เพิ่ม:
 
    | Name | Value |
    |---|---|
-   | `LOCAL_DEPLOY_PATH` | `/home/ubuntu/docker/smart-finance` |
-   | `AUTO_DEPLOY` | `true` |
+   | `LOCAL_DEPLOY_PATH` | `/opt/smart-finance` |
+   | `LOCAL_DEPLOY_GATEWAY` | `caddy` (ค่าเริ่มต้น) หรือ `nginx` |
    | `LOCAL_DEPLOY_ARCH` | `arm64` (ค่าเริ่มต้น) หรือ `x64` |
 
-   ใช้ path ของแอปเดิมที่มี `.env` และ compose.yaml; ไม่ใส่ `~` หากใช้ gateway ภายในแอปเป็น Nginx (compose.nginx.yaml) ให้เพิ่ม `LOCAL_DEPLOY_GATEWAY=nginx` ค่าเริ่มต้น `caddy` ตรงกับการติดตั้งเดิม ส่วน Nginx Proxy Manager อีก VM ใช้ค่าเดิมต่อได้ ทั้ง IP, LAN, Tailscale และ HTTPS ใช้ `.env` เดิม ไม่มีการบังคับเปลี่ยน domain/cookie/network
-4. ครั้งแรกเลือก Actions → Smart Finance → Run workflow → main → ติ๊ก **deploy** → Run หลังจากนั้น push main ที่ผ่านจะ deploy อัตโนมัติ หาก production environment มี required reviewer จะยังรออนุมัติตามการตั้งค่านั้น
+   ใช้ path ของแอปเดิมที่มี `.env` และ `compose.yaml` (ไม่ใส่ `~`)
 
-ไม่ต้องสร้าง PAT/SSH secrets: deploy ใช้ GITHUB_TOKEN อายุสั้นพร้อม `packages:read` และเก็บ Docker login ในโฟลเดอร์ชั่วคราว จากนั้นลบทิ้ง หาก private package แจ้ง permission denied ให้ตรวจ package → Settings → Manage Actions access ว่า repo นี้มี read access
+3. ใน Private Ops Repo เพิ่ม workflow `.github/workflows/deploy.yml` ที่ตรวจยืนยัน Release tag หรือ commit SHA บน `main` จาก Public repo ก่อน `actions/checkout` แล้วเรียก `python3 app/scripts/deploy_local.py` (รองรับ `DEPLOY_IMAGE_REF` สำหรับดึง multi-arch release tag เช่น `v0.3.3`)
 
-Source ของแต่ละ release อยู่ `<LOCAL_DEPLOY_PATH>/releases/<sha>`; `.env` และ backups ยังคงอยู่ที่โฟลเดอร์แอปเดิม ใช้ Compose project `smart-finance` และ volumes เดิม ไม่แก้ checkout เดิมบน server; `<LOCAL_DEPLOY_PATH>/current-commit` บอกเวอร์ชันที่ deploy ผ่าน health แล้ว หาก backup ล้มก่อน migration จะเปิดตัวเขียนข้อมูลเดิมกลับ หาก migrate/health ล้มจะหยุดรายงาน failure และเก็บ backup ไม่ restore/downgrade อัตโนมัติ อาจมี downtime ช่วงอัปเกรด
+4. (ทางเลือก) หากต้องการให้ release workflow ปลุก Private Ops Repo อัตโนมัติ ให้สร้าง Fine-grained PAT ที่เข้าถึงได้เฉพาะ Private Ops Repo (`Contents: Read and write`) แล้วใส่เป็น Secrets ใน Public Repo:
+   - `DEPLOY_DISPATCH_TOKEN` — Fine-grained PAT
+   - `DEPLOY_OPS_REPO` — `<owner>/<ops-repo>` (เก็บเป็น Secret เพื่อให้ GitHub mask ใน public logs)
+
+Source ของแต่ละ release อยู่ `<LOCAL_DEPLOY_PATH>/releases/<sha>`; `.env` และ backups ยังคงอยู่ที่โฟลเดอร์แอปเดิม ใช้ Compose project `smart-finance` และ volumes เดิม `<LOCAL_DEPLOY_PATH>/current-commit` บอกเวอร์ชันที่ deploy ผ่าน health แล้ว หาก backup ล้มก่อน migration จะเปิดตัวเขียนข้อมูลเดิมกลับ หาก migrate/health ล้มจะหยุดรายงาน failure และเก็บ backup ไม่ restore/downgrade อัตโนมัติ อาจมี downtime ช่วงอัปเกรด
 
 ### สำรองนอกเครื่องและซ้อมกู้คืน
 
@@ -36,7 +44,7 @@ Source ของแต่ละ release อยู่ `<LOCAL_DEPLOY_PATH>/releas
 
 ซ้อมบนเครื่องกู้คืนที่มี Docker project และ volume แยก ใช้ release ที่ตรงกับ dump และคลายไฟล์ด้วย private key ลงในโฟลเดอร์สิทธิ์ `0700` จากนั้นใช้ `python3 scripts/verify_restore.py --dump /secure/drill/database.dump --standalone` ตรวจ migration schema และรายการบัญชีสมดุล สคริปต์กู้ลงฐานข้อมูลชื่อสุ่มและลบเมื่อเสร็จ สำหรับการซ้อมตั้งแอปเต็มชุด ให้กู้ลง PostgreSQL เปล่าของเครื่องกู้คืน ใช้ค่า `ENCRYPTION_KEY` และรหัสฐานข้อมูลจาก `deployment.env` แล้วตรวจการเข้าสู่ระบบ ยอดบัญชี และ export ปิด Telegram และการส่งอีเมลในห้องซ้อม จดเวลาตั้งแต่เริ่มจนเปิดแอปได้ และเวลา backup ล่าสุดเพื่อประเมินข้อมูลที่ต้องนำกลับมาลงซ้ำ
 
-ปิดอัปเดตอัตโนมัติได้โดยเปลี่ยน `AUTO_DEPLOY=false` การตั้ง runner/variables และ deploy จริงบน Ubuntu ต้องทำตามขั้นตอนนี้ก่อน ไม่ได้เปิดไว้โดยอัตโนมัติจากการ push source
+สำหรับ server ที่ใช้ Private Ops Repo สามารถปิดการปลุกอัตโนมัติได้โดยลบ Secret `DEPLOY_DISPATCH_TOKEN` หรือใช้การสั่ง `workflow_dispatch` ใน Private Ops Repo เอง
 
 ## ทางเลือก: CI อัตโนมัติ + อัปเดตด้วย pull
 
@@ -45,7 +53,7 @@ Source ของแต่ละ release อยู่ `<LOCAL_DEPLOY_PATH>/releas
 สำหรับ server ที่เข้าได้ผ่าน LAN/Tailscale และมี Nginx Proxy Manager อยู่คนละ VM ใช้วิธี pull ต่อได้เลย ไม่ต้องเพิ่ม SSH secrets หรือเปิดพอร์ตเข้าบ้านให้ GitHub ตรวจ run ของ commit ที่จะอัปเดตว่า `verify` และ `publish` เป็นสีเขียวก่อน แล้วทำบน server:
 
 ```sh
-cd ~/my_docker/smart-finance
+cd /opt/smart-finance
 git pull --ff-only
 docker compose build
 docker compose stop api worker telegram
@@ -70,7 +78,7 @@ docker compose ps
 2. ทดสอบ deploy helper, PostgreSQL invariants/tenant isolation/migrations, TypeScript และ Next production build
 3. สร้างบัญชี demo เฉพาะ runner ใช้ Chrome ที่ติดมากับ Ubuntu 24.04 รัน Playwright desktop/mobile แล้วตรวจ backup/restore ลงฐานชั่วคราว
 4. ลบคอนเทนเนอร์/volumes/config/credentials ของ runner ไม่ upload artifacts ที่มีข้อมูลทดสอบ
-5. main ที่ผ่านเท่านั้น build และ push `ghcr.io/<owner>/<repo>/backend:<commit-sha>` กับ `.../web:<commit-sha>` เฉพาะสถาปัตยกรรมปลายทาง (`LOCAL_DEPLOY_ARCH` ค่าเริ่มต้น `arm64`) ด้วย Buildx GHA cache เพื่อประหยัด compute โดยใช้ GITHUB_TOKEN ที่มี packages:write เฉพาะงาน build-images และ publish ไม่ใช้ latest ใน production และไม่ส่ง secrets ให้ PR jobs ส่วนการรวม multi-arch (`linux/amd64` + `linux/arm64`) และติด tag `:vX.Y.Z`, `:X.Y.Z`, `:latest` ทำตอน push release tag ผ่าน `.github/workflows/release.yml`
+5. `main` ที่ผ่านเท่านั้น build และ push `ghcr.io/<owner>/<repo>/backend:<commit-sha>` กับ `.../web:<commit-sha>` เฉพาะสถาปัตยกรรมที่ตั้ง (`BUILD_ARCH` ค่าเริ่มต้น `arm64`) ด้วย Buildx GHA cache เพื่อประหยัด compute โดยใช้ `GITHUB_TOKEN` ที่มี `packages:write` เฉพาะงาน `build-images` และ `publish` และไม่ส่ง secrets ให้ PR jobs ส่วนการรวม multi-arch (`linux/amd64` + `linux/arm64`) ติด tag `:vX.Y.Z`, `:X.Y.Z`, `:latest` และส่ง `repository_dispatch` (`release-published`) ไปยัง Private Ops Repo (เมื่อตั้งค่า secrets) ทำตอน push release tag ผ่าน `.github/workflows/release.yml`
 
 Private repo ต้องมี GitHub Actions quota และอนุญาต package publishing ในบัญชี/องค์กร อาจมีค่าใช้จ่ายตามแพ็กเกจ ตรวจสิทธิ์ Actions/Packages ก่อนใช้งานจริง CI สร้าง images ใหม่หลังผ่านด้วย source SHA เดียวกัน แต่ base image tags ยังไม่ pin digest จึงยังไม่ใช่ reproducible build แบบ bit-for-bit
 

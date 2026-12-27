@@ -14,7 +14,10 @@ def main():
         raise SystemExit('Invalid commit or repository')
     if os.environ.get('GITHUB_REF') != 'refs/heads/main':
         raise SystemExit('Only tested main releases may deploy')
-    images = [f'ghcr.io/{repository}/{kind}:{sha}' for kind in ('backend', 'web')]
+    image_ref = os.environ.get('DEPLOY_IMAGE_REF', '').strip() or sha
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', image_ref):
+        raise SystemExit('Invalid image reference')
+    images = [f'ghcr.io/{repository}/{kind}:{image_ref}' for kind in ('backend', 'web')]
     path = os.environ.get('LOCAL_DEPLOY_PATH', '')
     if not path or not Path(path).is_absolute():
         raise SystemExit('Set LOCAL_DEPLOY_PATH to the existing server app directory')

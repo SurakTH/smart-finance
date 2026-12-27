@@ -28,7 +28,8 @@ class LocalDeployChecks(unittest.TestCase):
             (root / 'compose.yaml').touch()
             for key, value in [('GITHUB_SHA', 'main'), ('GITHUB_REF', 'refs/pull/1/merge'),
                                ('GITHUB_REPOSITORY', 'bad;command'), ('LOCAL_DEPLOY_PATH', ''),
-                               ('LOCAL_DEPLOY_GATEWAY', 'invalid'), ('REGISTRY_TOKEN', '')]:
+                               ('LOCAL_DEPLOY_GATEWAY', 'invalid'), ('DEPLOY_IMAGE_REF', 'bad;tag'),
+                               ('REGISTRY_TOKEN', '')]:
                 env = self.settings(root)
                 env[key] = value
                 with patch.dict(os.environ, env, clear=True), patch.object(module.subprocess, 'run') as run:
@@ -80,13 +81,38 @@ class LocalDeployChecks(unittest.TestCase):
                 self.assertFalse((root / 'releases' / SHA / '.env').exists())
                 self.assertTrue(all(not Path(p).parent.exists() for p in config_paths))
 
+    def test_release_tag_image_ref_archives_exact_sha(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / '.env').write_text('SERVER_SECRET=keep-here')
+            (root / 'compose.yaml').touch()
+            env = self.settings(root) | dict(DEPLOY_IMAGE_REF='v0.3.3')
+            def run(args, **kwargs):
+                if args[:2] == ['git', 'rev-parse']:
+                    return subprocess.CompletedProcess(args, 0, stdout=SHA + '\n')
+                if args[:2] == ['git', 'archive']:
+                    self.assertEqual(args[-1], SHA)
+                    archive = Path(next(a.split('=', 1)[1] for a in args if a.startswith('--output=')))
+                    with tarfile.open(archive, 'w') as tar:
+                        data = b'echo deploy\n'
+                        item = tarfile.TarInfo('scripts/deploy.sh')
+                        item.size = len(data)
+                        tar.addfile(item, io.BytesIO(data))
+                if args[0] == 'bash':
+                    self.assertEqual(args[-3], SHA)
+                    self.assertEqual(args[-2:], ['ghcr.io/surakth/smart-finance/backend:v0.3.3',
+                                                 'ghcr.io/surakth/smart-finance/web:v0.3.3'])
+                return subprocess.CompletedProcess(args, 0)
+            with patch.dict(os.environ, env, clear=True), patch.object(module.subprocess, 'run', side_effect=run):
+                module.main()
+
     def test_shell_preserves_telegram_and_backs_up_before_upgrade(self):
         for fail in (False, True):
             with self.subTest(fail=fail), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 release = root / 'releases' / SHA
                 (release / 'scripts').mkdir(parents=True)
-                (root / '.env').write_text('APP_ORIGIN=http://192.168.25.5:8080\n')
+                (root / '.env').write_text('APP_ORIGIN=http://192.168.1.20:8080\n')
                 for name in ('deploy.sh', 'backup.sh'):
                     (release / 'scripts' / name).write_bytes((scripts / name).read_bytes())
                 binary = root / 'bin'

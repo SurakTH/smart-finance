@@ -34,7 +34,13 @@ def history(db,wid,page,start=None,end=None):
     conditions=revision_conditions(wid,start,end)
     total=db.scalar(select(func.count()).select_from(EntryRevision).where(*conditions))
     rows=db.scalars(select(EntryRevision).where(*conditions).order_by(EntryRevision.created_at.desc(),EntryRevision.id).offset((page-1)*30).limit(30)).all()
-    return dict(items=[audit_json(db,wid,r) for r in rows],total=total,page=page,page_size=30)
+    entry_ids={eid for r in rows for eid in (r.original_id,r.replacement_id) if eid}
+    entries=db.scalars(select(Entry).where(Entry.workspace_id==wid,Entry.id.in_(entry_ids))).all() if entry_ids else []
+    details={e['id']:e for e in entry_details(db,wid,entries)}
+    items=[dict(id=r.id,original=details[r.original_id],replacement=details.get(r.replacement_id),
+                reason=r.reason,created_at=r.created_at,created_by=r.created_by,
+                operation='correct' if r.replacement_id else 'reverse') for r in rows]
+    return dict(items=items,total=total,page=page,page_size=30)
 
 
 def detail(db,wid,eid):

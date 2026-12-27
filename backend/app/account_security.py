@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session as DBSession
 
 from .config import cipher
 from .db import get_db
-from .models import Session, TwoFactor, User, now
+from .models import LinkCode, Session, TelegramLink, TwoFactor, User, Workspace, now
 from .security import current_user, digest, locked_account, login_limit, session_hash, verify
 
 router = APIRouter(prefix='/auth')
@@ -47,9 +47,10 @@ def accept_factor(factor: TwoFactor, code: str):
     if not re.fullmatch(r'[a-fA-F0-9-]{24,27}', code):
         return False
     hashed = digest(code.replace('-', '').lower())
-    if hashed not in factor.recovery_codes:
+    matched = next((candidate for candidate in factor.recovery_codes if hmac.compare_digest(candidate, hashed)), None)
+    if matched is None:
         return False
-    factor.recovery_codes = [candidate for candidate in factor.recovery_codes if candidate != hashed]
+    factor.recovery_codes = [candidate for candidate in factor.recovery_codes if not hmac.compare_digest(candidate, hashed)]
     return True
 
 
@@ -133,7 +134,7 @@ def disable_factor(data: DisableInput, request: Request, user: User = Depends(cu
 
 
 @router.get('/sessions')
-def sessions(request: Request, page: int = Query(1, ge=1), user: User = Depends(current_user),
+def sessions(request: Request, page: int = Query(1, ge=1, le=10000), user: User = Depends(current_user),
              db: DBSession = Depends(get_db, scope='function')):
     current = session_hash(request)
     items = db.scalars(select(Session).where(Session.user_id == user.id, Session.expires > now())
@@ -156,4 +157,48 @@ def revoke_session(sid: str, request: Request, user: User = Depends(current_user
     if match is None:
         raise HTTPException(404, 'ไม่พบเซสชัน')
     db.delete(match)
+    return {'ok': True}
+
+
+def _mask_telegram_id(telegram_id: str) -> str:
+    raw = str(telegram_id or '')
+    if len(raw) <= 4:
+        return '****'
+    return raw[:2] + '•' * max(2, len(raw) - 4) + raw[-2:]
+
+
+@router.get('/telegram-links')
+def telegram_links(user: User = Depends(current_user), db: DBSession = Depends(get_db, scope='function')):
+    rows = db.execute(
+        select(TelegramLink, Workspace.name)
+        .join(Workspace, Workspace.id == TelegramLink.workspace_id)
+        .where(TelegramLink.user_id == user.id)
+        .order_by(Workspace.name, TelegramLink.workspace_id)
+    ).all()
+    return {
+        'items': [
+            {
+                'workspace_id': link.workspace_id,
+                'workspace_name': ws_name,
+                'telegram_masked': _mask_telegram_id(link.telegram_id),
+            }
+            for link, ws_name in rows
+        ]
+    }
+
+
+@router.delete('/telegram-links/{wid}')
+def revoke_telegram_link(
+    wid: str,
+    request: Request,
+    user: User = Depends(current_user),
+    db: DBSession = Depends(get_db, scope='function'),
+):
+    locked_account(db, user, request)
+    deleted = db.execute(
+        delete(TelegramLink).where(TelegramLink.user_id == user.id, TelegramLink.workspace_id == wid)
+    )
+    db.execute(delete(LinkCode).where(LinkCode.user_id == user.id, LinkCode.workspace_id == wid))
+    if deleted.rowcount == 0:
+        raise HTTPException(404, 'ไม่พบการเชื่อมต่อ Telegram ในพื้นที่นี้')
     return {'ok': True}

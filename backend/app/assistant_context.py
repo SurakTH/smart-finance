@@ -63,8 +63,11 @@ def instruction(db, wid, profile='standard'):
     return base
 
 
-def reference_context(db, wid):
-    """Grouped workspace account & category roster (up to 100 items) as untrusted data."""
+def reference_context(db, wid, *, profile: str = 'standard'):
+    """Grouped workspace account & category roster (up to 100 items) as untrusted data.
+
+    Compact mode omits 36-char UUIDs until lookup_workspace runs (saving ~1,000+ prompt tokens).
+    """
     rows = list(
         db.scalars(
             select(Account)
@@ -74,9 +77,10 @@ def reference_context(db, wid):
         )
     )
     has_more = len(rows) > 100
+    include_ids = profile != 'compact'
     grouped = {'asset': [], 'liability': [], 'income': [], 'expense': []}
     for a in rows[:100]:
-        grouped[a.kind].append(dict(id=a.id, name=a.name))
+        grouped[a.kind].append(dict(id=a.id, name=a.name) if include_ids else dict(name=a.name))
     return json.dumps(
         dict(
             type='workspace_reference_names',

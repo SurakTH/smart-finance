@@ -165,11 +165,11 @@ def claims_execution(text):
             continue
         return True
     eng_pattern = (
-        r'\b(?:(?:i\s+have|i\'ve|we\s+have|it\s+has\s+been|has\s+been|was|were|successfully|already)\s+'
+        r'\b(?:(?:i\s+have|i\'ve|we\s+have|it\s+has\s+been|has\s+been|was|were|successfully|already|done[!,.]?\s+(?:i\s+have|i\'ve))\s+'
         r'(?:saved|updated|deleted|recorded|transferred|reversed|completed)\s+'
-        r'(?:the\s+|your\s+|this\s+|that\s+)?(?:transaction|entry|record|expense|income|budget|goal|account|category|transfer|change|item)'
+        r'(?:the\s+|your\s+|this\s+|that\s+|\d[\d,.]*\s*(?:thb|baht)?\s*)?(?:transaction|entry|record|expense|income|budget|goal|account|category|transfer|change|item|thb|baht)'
         r'|(?:transaction|entry|record|expense|income|budget|goal|account|category|transfer|change)\s+'
-        r'(?:has\s+been\s+|was\s+|is\s+)?(?:saved|updated|deleted|recorded|transferred|reversed|completed)'
+        r'(?:has\s+been\s+|was\s+|is\s+)?(?:saved|updated|deleted|recorded|transferred|reversed|completed|complete)'
         r'|(?:saved|updated|deleted|recorded|transferred|reversed|completed)\s+successfully)\b'
     )
     return bool(re.search(eng_pattern, text, re.I))

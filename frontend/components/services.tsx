@@ -3,8 +3,8 @@ import {useState} from 'react';
 import Link from 'next/link';
 import {LayoutDashboard,ArrowLeftRight,Wallet,Tags,ChartPie,Sparkles,Inbox,Settings,Send,SlidersHorizontal,ArrowUpRight,Search,X,Plus,Download,Target,Repeat2,Users} from 'lucide-react';
 import {Button} from './ui/button';
+import {formatBaht as money} from '../lib/format';
 export type ManagedAccount={id:string;name:string;kind:string;balance:number};
-const money=(n:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
 
 export function ServicesHub({accounts,pending,owner,onAdd}:{accounts:ManagedAccount[];pending:number;owner:boolean;onAdd:()=>void}){
  const [query,setQuery]=useState('');

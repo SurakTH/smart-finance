@@ -16,8 +16,8 @@ LABELS={'expense':'รายจ่าย','income':'รายรับ','transfe
 def text_cell(value):
     value=str(value or '')
     # CSV quoting alone cannot stop a spreadsheet treating user text as a formula.
-    significant=value.lstrip('\ufeff \t\r\n\v\f')
-    if significant.startswith(('=','+','-','@')) or (value and ord(value[0])<32):
+    significant=value.lstrip('\ufeff\u200b\u00a0\u3000 \t\r\n\v\f')
+    if significant.startswith(('=','+','-','@','|')) or (value and ord(value[0])<32):
         return "'"+value
     return value
 

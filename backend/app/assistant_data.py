@@ -524,6 +524,8 @@ def read(db, room, job, raw):
             db, room.workspace_id, start, end,
             task.account.id if task.account else None,
             task.category.id if task.category else None,
+            account_ids=task.account_ids or None,
+            category_ids=task.category_ids or None,
         )
         scope_parts.append(f'อินไซต์ {start} ถึง {end}')
         weekday_names = ['จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์', 'อาทิตย์']
@@ -610,6 +612,8 @@ def read(db, room, job, raw):
             q=task.q,
             account_id=task.account.id if task.account else None,
             category_id=task.category.id if task.category else None,
+            account_ids=task.account_ids or None,
+            category_ids=task.category_ids or None,
             cursor=str(value.cursor) if value.cursor else None,
         )
         page = search(db, room, json.dumps(filters), job.payload.get('user_message_id'))
@@ -687,6 +691,8 @@ def read(db, room, job, raw):
                 end=str(end),
                 account_id=task.account.id if task.account else None,
                 category_id=task.category.id if task.category else None,
+                account_ids=list(task.account_ids or []),
+                category_ids=list(task.category_ids or []),
                 q=task.q,
                 transaction_kind=task.transaction_kind,
                 source_user_message_id=job.payload.get('user_message_id'),
@@ -695,12 +701,20 @@ def read(db, room, job, raw):
                 expires=now() + 900,
             ),
         }
-        if value.resource in ('summary', 'budgets'):
+        if value.resource in ('summary', 'budgets') and (value.resource == 'budgets' or start != end):
             from .assistant_finance import analysis_snapshot
             month_key = start.strftime('%Y-%m')
             snap = analysis_snapshot(db, room.workspace_id, month_key)
-            analyses = dict((room.capture_context or {}).get('finance_analyses') or {})
-            analyses[month_key] = {**snap, 'expires': now() + 900}
+            now_ts = now()
+            analyses = {
+                k: v for k, v in ((room.capture_context or {}).get('finance_analyses') or {}).items()
+                if isinstance(v, dict) and v.get('expires', 0) > now_ts
+            }
+            analyses[month_key] = {**snap, 'expires': now_ts + 900}
+            # Keep at most 3 recent months in capture_context JSON to prevent unbounded growth.
+            if len(analyses) > 3:
+                for old_key in sorted(analyses.keys())[:-3]:
+                    analyses.pop(old_key, None)
             new_ctx['finance_analyses'] = analyses
         room.capture_context = new_ctx
 
@@ -898,7 +912,7 @@ def natural(job, text, strict_numbers=False):
         raise ProseValidationError('unverified_answer', reason='empty_or_too_long')
     if claims_execution(value):
         raise ProseValidationError('unverified_answer', reason='claims_execution')
-    if re.search(r'https?://', value):
+    if re.search(r'(?:https?:)?//|javascript:|data:text/html', value, re.I):
         raise ProseValidationError('unverified_answer', reason='external_url')
     if '{{' in value:
         facts = {f'd{i}_{k}': v for i, d in enumerate(data['datasets'], 1) for k, v in d['facts'].items()}

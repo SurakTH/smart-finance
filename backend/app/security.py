@@ -53,6 +53,16 @@ def issue_session(db, user_id: str, request: Request, response: Response):
     created_at = now()
     lifetime = 86400 * 7
     user_agent = request.headers.get('user-agent', '').strip()[:250].replace('\x00', '') or None
+    # Keep active sessions bounded per user (prune oldest beyond 50).
+    stale_tokens = db.scalars(
+        select(Session.token_hash)
+        .where(Session.user_id == user_id)
+        .order_by(Session.expires.desc(), Session.token_hash)
+        .offset(49)
+    ).all()
+    if stale_tokens:
+        from sqlalchemy import delete
+        db.execute(delete(Session).where(Session.token_hash.in_(stale_tokens)))
     db.add(Session(token_hash=digest(token), user_id=user_id, expires=created_at+lifetime,
                    created_at=created_at, user_agent=user_agent))
     response.set_cookie('sf_session', token, httponly=True, secure=config.COOKIE_SECURE,

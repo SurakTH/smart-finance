@@ -1,5 +1,18 @@
 # ผลตรวจสอบ Smart Finance
 
+## การตรวจรุ่น `v0.3.2` (Audit Hardening Round 1 + Round 2 — branch `fix/audit-hardening-v032`)
+
+ตรวจบนเครื่องพัฒนา (Docker Compose + PostgreSQL 17 + Redis 7 + Playwright `mcr.microsoft.com/playwright:v1.64.0-noble`)
+
+| การตรวจ | ผล |
+| --- | --- |
+| PostgreSQL 17 และ migration (`scripts/test_docker.py`) | **928 passed, 0 failed** (4m19s, 1 Starlette deprecation warning เดิม) รวมชุด regression ใหม่ 18 เคสใน `test_audit_hardening_v032.py` |
+| Alembic 2-step roundtrip (`v032_indexes_and_guards` + `ai_epoch_room_isolation`) | `alembic downgrade harness_profile && alembic upgrade head` บน PostgreSQL 17 **ผ่าน (`ALEMBIC_ROUNDTRIP_OK`)** |
+| Deployment & ops scripts (`scripts/tests`, `bash -n`, `compose.https.yaml`, `compose.nginx.yaml`) | **5/5 passed**, `bash -n` ผ่านทุกสคริปต์ (`deploy.sh`, `backup.sh`, `backup_offsite.sh`, `check_operations.sh`), `compose.https.yaml` และ `compose.nginx.yaml` parse ผ่าน |
+| TypeScript และ Next.js production build | `tsc --noEmit` ผ่าน (0 errors), Docker production build `smart-finance-web@0.3.2` ผ่าน |
+| Playwright E2E Desktop & Mobile | Desktop **56 passed, 1 skipped** (2.7m) + Mobile **57 passed** (2.4m) = **113 passed, 1 skipped, 0 failed** (รวม `hardening-v032.spec.ts`) |
+| สำรองและกู้คืน (`scripts/backup.sh` + `scripts/verify_restore.py`) | ผ่านใน 21.3s พร้อมตรวจ integrity ด้วย `pg_restore --list`, retention check และยืนยัน row counts/snapshots (รวม `link_codes` และ `providers.harness_profile`) และ balanced journals |
+
 ## GitHub Actions รอบ #63
 
 [รอบ #63](https://github.com/SurakTH/smart-finance/actions/runs/43055587511) วันที่ 11 พฤศจิกายน 2026 (เวลาไทย) ตรวจ commit `d9b43ce` บน `main`

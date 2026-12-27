@@ -87,7 +87,7 @@ def tokens(value):
     return None
 
 class Meter:
-    def __init__(self,response):self.response=response;self.usage=None;self.raw=b''
+    def __init__(self,response):self.response=response;self.usage=None;self.raw=bytearray()
     def __getattr__(self,name):return getattr(self.response,name)
     def iter_lines(self):
         for line in self.response.iter_lines():
@@ -97,9 +97,9 @@ class Meter:
             yield line
     def iter_bytes(self):
         for chunk in self.response.iter_bytes():
-            if len(self.raw)+len(chunk)<=MAX_RESPONSE_BYTES:self.raw+=chunk
+            if len(self.raw)+len(chunk)<=MAX_RESPONSE_BYTES:self.raw.extend(chunk)
             yield chunk
-        try:self.usage=tokens(json.loads(self.raw).get('usage')) or self.usage
+        try:self.usage=tokens(json.loads(bytes(self.raw)).get('usage')) or self.usage
         except (ValueError,AttributeError):pass
 
 @contextmanager
@@ -112,6 +112,10 @@ def tracked_stream(db,job,p,client,*args,**kwargs):
     if is_sqlite:
         row,price=reserve(db,job,p,kwargs.get('json',{}))
     else:
+        # Close any open read-only transaction on the worker's unmanaged session before network I/O
+        # so PostgreSQL stays IDLE (not idle in transaction) during LLM streaming.
+        if db is not None and db.info.get('allow_idle_commit') and db.in_transaction() and not (db.new or db.dirty or db.deleted):
+            db.commit()
         with SessionLocal.begin() as billing:
             row,price=reserve(billing,job,p,kwargs.get('json',{}))
     meter=None;ok=False;failure=None;details={}
@@ -132,6 +136,11 @@ def tracked_stream(db,job,p,client,*args,**kwargs):
         if meter and meter.usage:
             row.input_tokens,row.output_tokens=meter.usage;row.estimated=False
             row.cost=cost(*meter.usage,price) if price else None
+        elif not ok and (meter is None or not meter.raw):
+            # Failed before receiving upstream body (e.g. HTTP 4xx/5xx, connect error, pre-token stop):
+            # do not burn worst-case reserved monthly budget on unbilled pre-response failures.
+            row.output_tokens=0
+            row.cost=0 if price else None
         # Preserve accounting when worker rolls back invalid model output.
         event={key:getattr(row,key) for key in ('id','workspace_id','provider_id','model','task','month','input_tokens','output_tokens','cost','estimated','status','created_at')}
         job._usage_events=getattr(job,'_usage_events',[])+[event]

@@ -6,10 +6,10 @@ import {Button} from './ui/button';
 import {ReceiptDetails,type ReceiptInfo} from './receipt-details';
 import {imageInputError,transferredFiles} from '../lib/chat-images';
 import {CloudAiNotice} from './cloud-ai-notice';
+import {formatBaht as money} from '../lib/format';
 
 type Draft={id:string;description:string;amount:number|null;kind:string;source:string;attachment_id?:string|null;occurred_on?:string|null;receipt?:ReceiptInfo|null};
 type Work={id:string;task?:string;status:string;message?:string|null;error:string|null};
-const money=(n:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
 export function AIInbox({base,drafts,jobs,busy,onSubmit,onReview,onReject,onRefresh,onManual}:{base:string;drafts:Draft[];jobs:Work[];busy:boolean;onSubmit:(text:string,file:File|null)=>Promise<boolean>;onReview:(p:Draft)=>void;onReject:(id:string)=>void;onRefresh:()=>void;onManual:()=>void}){
  const [text,setText]=useState(''),[file,setFile]=useState<File|null>(null),[preview,setPreview]=useState(''),[error,setError]=useState(''),[query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[dragging,setDragging]=useState(false),[dismissed,setDismissed]=useState<string[]>([]);
  const submitting=useRef(false),depth=useRef(0),input=useRef<HTMLInputElement>(null);

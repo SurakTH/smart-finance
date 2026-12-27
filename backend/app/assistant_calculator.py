@@ -1,6 +1,6 @@
 """Deterministic Decimal calculator for accounting math. Zero DB queries, no eval."""
 import ast
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, Overflow, ROUND_CEILING, ROUND_HALF_UP
 import operator
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 MAX_EXPR_LEN = 240
 MAX_NODES = 64
 MAX_EXPONENT = Decimal('20')
+MAX_MAGNITUDE = Decimal('1e15')
 
 BINARY_OPS = {
     ast.Add: operator.add,
@@ -25,17 +26,17 @@ class CalcRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     operation: Literal['evaluate', 'savings_rate', 'percent_change', 'installment', 'goal_projection'] = 'evaluate'
     expression: str | None = Field(default=None, min_length=1, max_length=MAX_EXPR_LEN, description='Arithmetic expression using numbers and + - * / () ** (for operation=evaluate).')
-    income: float | None = Field(default=None, description='Total income in THB (for savings_rate).')
-    expense: float | None = Field(default=None, description='Total expense in THB (for savings_rate).')
-    current: float | None = Field(default=None, description='Current period amount in THB (for percent_change).')
-    previous: float | None = Field(default=None, description='Previous period amount in THB (for percent_change).')
-    principal: float | None = Field(default=None, gt=0, description='Loan/installment principal in THB (for installment).')
-    annual_rate_percent: float | None = Field(default=None, ge=0, le=200, description='Annual interest rate in % (for installment).')
-    monthly_rate_percent: float | None = Field(default=None, ge=0, le=50, description='Monthly interest rate in % (for installment; overrides annual_rate_percent).')
+    income: float | None = Field(default=None, allow_inf_nan=False, ge=-1e12, le=1e12, description='Total income in THB (for savings_rate).')
+    expense: float | None = Field(default=None, allow_inf_nan=False, ge=-1e12, le=1e12, description='Total expense in THB (for savings_rate).')
+    current: float | None = Field(default=None, allow_inf_nan=False, ge=-1e12, le=1e12, description='Current period amount in THB (for percent_change).')
+    previous: float | None = Field(default=None, allow_inf_nan=False, ge=-1e12, le=1e12, description='Previous period amount in THB (for percent_change).')
+    principal: float | None = Field(default=None, allow_inf_nan=False, gt=0, le=1e12, description='Loan/installment principal in THB (for installment).')
+    annual_rate_percent: float | None = Field(default=None, allow_inf_nan=False, ge=0, le=200, description='Annual interest rate in % (for installment).')
+    monthly_rate_percent: float | None = Field(default=None, allow_inf_nan=False, ge=0, le=50, description='Monthly interest rate in % (for installment; overrides annual_rate_percent).')
     months: int | None = Field(default=None, ge=1, le=600, strict=True, description='Number of monthly payments (for installment).')
-    target: float | None = Field(default=None, gt=0, description='Savings target in THB (for goal_projection).')
-    saved: float | None = Field(default=0, ge=0, description='Current saved amount in THB (for goal_projection).')
-    monthly_contribution: float | None = Field(default=None, gt=0, description='Planned monthly saving in THB (for goal_projection).')
+    target: float | None = Field(default=None, allow_inf_nan=False, gt=0, le=1e12, description='Savings target in THB (for goal_projection).')
+    saved: float | None = Field(default=0, allow_inf_nan=False, ge=0, le=1e12, description='Current saved amount in THB (for goal_projection).')
+    monthly_contribution: float | None = Field(default=None, allow_inf_nan=False, gt=0, le=1e12, description='Planned monthly saving in THB (for goal_projection).')
 
 
 def tool():
@@ -53,29 +54,35 @@ def _q2(value: Decimal) -> str:
     return str(value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
 
 
+def _safe_decimal(value: Decimal) -> Decimal:
+    if not value.is_finite() or abs(value) > MAX_MAGNITUDE:
+        raise ValueError('Number magnitude out of supported range')
+    return value
+
+
 def _eval_ast(node, budget: list[int]) -> Decimal:
     budget[0] += 1
     if budget[0] > MAX_NODES:
         raise ValueError('Expression too complex')
     if isinstance(node, ast.Expression):
-        return _eval_ast(node.body, budget)
+        return _safe_decimal(_eval_ast(node.body, budget))
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
-        return Decimal(str(node.value))
+        return _safe_decimal(Decimal(str(node.value)))
     if isinstance(node, ast.UnaryOp) and type(node.op) in UNARY_OPS:
-        return UNARY_OPS[type(node.op)](_eval_ast(node.operand, budget))
+        return _safe_decimal(UNARY_OPS[type(node.op)](_eval_ast(node.operand, budget)))
     if isinstance(node, ast.BinOp):
         left = _eval_ast(node.left, budget)
         right = _eval_ast(node.right, budget)
         if isinstance(node.op, ast.Pow):
             if abs(right) > MAX_EXPONENT or right != int(right):
                 raise ValueError('Exponent must be an integer between -20 and 20')
-            return left ** int(right)
+            return _safe_decimal(left ** int(right))
         if isinstance(node.op, ast.Div) and right == 0:
             raise ValueError('Division by zero')
         op = BINARY_OPS.get(type(node.op))
         if op is None:
             raise ValueError('Unsupported operator')
-        return op(left, right)
+        return _safe_decimal(op(left, right))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('abs', 'min', 'max', 'round'):
         args = [_eval_ast(a, budget) for a in node.args]
         if not args or node.keywords:
@@ -103,8 +110,11 @@ def run(raw: str) -> dict:
                 raise ValueError('expression is required')
             cleaned = req.expression.replace(',', '').strip()
             tree = ast.parse(cleaned, mode='eval')
-            value = _eval_ast(tree, [0])
-            return dict(source='calculator', operation='evaluate', expression=req.expression, result=_q2(value), exact=format(value.normalize(), 'f'))
+            value = _safe_decimal(_eval_ast(tree, [0]))
+            exact_str = format(value.normalize(), 'f')
+            if len(exact_str) > 40:
+                exact_str = f'{value.normalize():G}'
+            return dict(source='calculator', operation='evaluate', expression=req.expression, result=_q2(value), exact=exact_str)
         if req.operation == 'savings_rate':
             if req.income is None or req.expense is None:
                 raise ValueError('income and expense are required')
@@ -154,10 +164,8 @@ def run(raw: str) -> dict:
             saved = Decimal(str(req.saved or 0))
             monthly = Decimal(str(req.monthly_contribution))
             remaining = max(Decimal('0'), target - saved)
-            months_needed = 0 if remaining == 0 else int((remaining / monthly).to_integral_value(rounding=ROUND_HALF_UP))
             exact_months = Decimal('0') if remaining == 0 else (remaining / monthly)
-            import math
-            ceil_months = 0 if remaining == 0 else math.ceil(float(exact_months))
+            ceil_months = 0 if remaining == 0 else int(exact_months.to_integral_value(rounding=ROUND_CEILING))
             return dict(
                 source='calculator',
                 operation='goal_projection',
@@ -169,7 +177,7 @@ def run(raw: str) -> dict:
                 exact_months=_q2(exact_months),
             )
         raise ValueError('Unsupported operation')
-    except (ValidationError, ValueError, InvalidOperation, SyntaxError, ZeroDivisionError) as exc:
+    except (ValidationError, ValueError, InvalidOperation, Overflow, SyntaxError, ZeroDivisionError) as exc:
         from .tool_arguments import issues
         return dict(
             error='invalid_calculation',

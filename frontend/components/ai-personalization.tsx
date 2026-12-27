@@ -3,15 +3,17 @@ import {useEffect,useState} from 'react';
 import {Brain,ChartNoAxesCombined,Plus,Trash2} from 'lucide-react';
 import {Button} from './ui/button';
 import {memberRequest as request} from './members';
+import {todayBangkok} from '../lib/format';
 type Account={id:string;name:string;kind:string};
 type Preferences={enabled:boolean;expense_account_id:string|null;income_account_id:string|null;rules:{keyword:string;category_id:string}[];version:number};
 type Price={input:number;output:number};
 type Usage={month:string;policy:{monthly_limit:number;prices:Record<string,Price>};requests:number;cost:number;unpriced_requests:number;items:{provider_id:string;model:string;task:string;requests:number;input_tokens:number;output_tokens:number;cost:number;estimated_requests:number;unpriced_requests:number;failed_requests:number}[]};
-const usd=(micro:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'USD',minimumFractionDigits:4,maximumFractionDigits:6}).format(micro/1e6);
+const usdFmt=new Intl.NumberFormat('th-TH',{style:'currency',currency:'USD',minimumFractionDigits:4,maximumFractionDigits:6});
+const usd=(micro:number)=>usdFmt.format(micro/1e6);
 export function AIPersonalization({wid,owner,view="all"}:{wid:string;owner:boolean;view?:"all"|"memory"|"usage"}){
  const base=`/workspaces/${wid}/ai`;
  const [pref,setPref]=useState<Preferences|null>(null),[accounts,setAccounts]=useState<Account[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
- const [month,setMonth]=useState(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()).slice(0,7));
+ const [month,setMonth]=useState(()=>todayBangkok().slice(0,7));
  const [usage,setUsage]=useState<Usage|null>(null),[limit,setLimit]=useState(''),[prices,setPrices]=useState<Record<string,{input:string;output:string}>>({}),[models,setModels]=useState<{id:string;model:string;name:string;kind:string}[]>([]);
  useEffect(()=>{if(view==='usage')return;const abort=new AbortController();Promise.all([request<Preferences>(base+'/preferences','GET',undefined,abort.signal),request<Account[]>(`/workspaces/${wid}/accounts`,'GET',undefined,abort.signal)]).then(([p,a])=>{setPref(p);setAccounts(a);}).catch(e=>{if(!abort.signal.aborted)setError(e.message);});return()=>abort.abort();},[base,wid,view]);
  async function loadUsage(){const [u,m]=await Promise.all([request<Usage>(base+'/usage?month='+month),request<typeof models>(`/workspaces/${wid}/providers`)]);setUsage(u);setModels(m);setLimit(String(u.policy.monthly_limit/1e6));setPrices(Object.fromEntries(m.map(p=>[p.id,{input:u.policy.prices[p.id]?String(u.policy.prices[p.id].input/1e6):'',output:u.policy.prices[p.id]?String(u.policy.prices[p.id].output/1e6):''}])));}

@@ -108,8 +108,8 @@ cd smart-finance
 python3 scripts/configure.py
 # Required if GHCR packages are private (use a PAT with read:packages):
 # docker login ghcr.io
-SF_IMAGE_TAG=v0.3.1 docker compose -f compose.yaml -f compose.release.yaml pull
-SF_IMAGE_TAG=v0.3.1 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait --wait-timeout 180
+SF_IMAGE_TAG=v0.3.2 docker compose -f compose.yaml -f compose.release.yaml pull
+SF_IMAGE_TAG=v0.3.2 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait --wait-timeout 180
 docker compose -f compose.yaml -f compose.release.yaml exec api python -m app.bootstrap
 ```
 

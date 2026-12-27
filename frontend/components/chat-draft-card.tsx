@@ -60,15 +60,7 @@ type EditDraftRow={
  other_account_id:string;
 };
 
-const money=(satang:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(satang/100);
-const parseBahtToSatang=(raw:string):number|null=>{
- const cleaned=raw.trim().replace(/,/g,'').replace(/฿/g,'');
- if(!/^\d+(?:\.\d{1,2})?$/.test(cleaned))return null;
- const [whole,frac='']=cleaned.split('.');
- const satang=Number(whole)*100+Number(frac.padEnd(2,'0'));
- if(!Number.isSafeInteger(satang)||satang<=0||satang>100_000_000_000)return null;
- return satang;
-};
+import {formatBaht as money,parseBahtToSatang} from '../lib/format';
 const formatSatangInput=(satang:number)=>(satang%100===0?String(satang/100):(satang/100).toFixed(2));
 
 const TYPE_TITLES:Record<string,string>={
@@ -116,7 +108,7 @@ export function ChatDraftCard({
  useEffect(()=>{
   if(!expiresAt)return;
   setNowSec(Math.floor(Date.now()/1000));
-  const timer=setInterval(()=>setNowSec(Math.floor(Date.now()/1000)),15000);
+  const timer=setInterval(()=>setNowSec(Math.floor(Date.now()/1000)),5000);
   return()=>clearInterval(timer);
  },[expiresAt]);
 
@@ -225,14 +217,17 @@ export function ChatDraftCard({
        <label>จำนวนเงิน (บาท)<input type="text" aria-label={`จำนวนเงินรายการที่ ${num}`} inputMode="decimal" value={row.amount} disabled={busy} onChange={e=>updateRow(idx,{amount:e.target.value})}/></label>
        <label>วันที่<input type="date" aria-label={`วันที่รายการที่ ${num}`} value={row.occurred_on} disabled={busy} onChange={e=>updateRow(idx,{occurred_on:e.target.value})}/></label>
        <label>บัญชี<select aria-label={`บัญชีรายการที่ ${num}`} value={row.account_id} disabled={busy} onChange={e=>updateRow(idx,{account_id:e.target.value})}>
+        {!row.account_id&&<option value="">เลือกบัญชี</option>}
         {missingWallet&&<option value={row.account_id}>{orig?.account_name||row.account_id}</option>}
         {walletOptions.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
        </select></label>
        {(row.kind==='income'||row.kind==='expense')&&<label>หมวดหมู่<select aria-label={`หมวดหมู่รายการที่ ${num}`} value={row.category_id} disabled={busy} onChange={e=>updateRow(idx,{category_id:e.target.value})}>
+        {!row.category_id&&<option value="">เลือกหมวดหมู่</option>}
         {missingCat&&<option value={row.category_id}>{orig?.category_name||row.category_id}</option>}
         {categoryOptions.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
        </select></label>}
        {(row.kind==='transfer'||row.kind==='card_payment')&&<label>ปลายทาง<select aria-label={`บัญชีปลายทางรายการที่ ${num}`} value={row.other_account_id} disabled={busy} onChange={e=>updateRow(idx,{other_account_id:e.target.value})}>
+        {!row.other_account_id&&<option value="">เลือกบัญชีปลายทาง</option>}
         {missingDest&&<option value={row.other_account_id}>{orig?.other_account_name||row.other_account_id}</option>}
         {destOptions.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
        </select></label>}
@@ -263,6 +258,7 @@ export function ChatDraftCard({
       </li>;
      })}
     </ul>}
+    {pendingAction.items.length>10&&<p className="muted small">แสดง 10 รายการแรก จากทั้งหมด {pendingAction.items.length} รายการ</p>}
     {pendingAction.total_satang!==null&&pendingAction.items.length>1&&<div className="draft-card-total">รวมทั้งหมด <strong>{money(pendingAction.total_satang)}</strong></div>}
     {pendingAction.duplicate_warnings.length>0&&<div className="draft-card-warning" role="alert"><AlertTriangle size={15}/> <span>{pendingAction.duplicate_warnings.join(' · ')}</span></div>}
     {editError&&<p className="draft-card-warning" role="alert"><AlertTriangle size={15}/> <span>{editError}</span></p>}

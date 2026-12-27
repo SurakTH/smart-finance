@@ -138,11 +138,13 @@ def read(db,job,p,client,url,headers,extensions,image,deadline,caption='',_retry
     body[key]=min(p.max_tokens or 4096,4096)
     if caps.json_schema_fallback:body['response_format']={'type':'json_schema','json_schema':{'name':'receipt_reading','strict':True,'schema':Reading.model_json_schema()}}
     with tracked_stream(db,job,p,client,'POST',url.rstrip('/')+'/chat/completions',headers=headers,extensions=extensions,json=body,timeout=httpx.Timeout(min(p.timeout_seconds,remaining),connect=5)) as response:
-        ensure_response(response);raw=b''
+        ensure_response(response);raw=bytearray()
         for chunk in response.iter_bytes():
-            check(job);raw+=chunk
+            check(job);raw.extend(chunk)
             if len(raw)>MAX_RESPONSE_BYTES:raise ValueError('Receipt response limit')
-        choice=json.loads(raw)['choices'][0]
+        choices=json.loads(bytes(raw)).get('choices') or []
+        if not choices:raise ValueError('Empty receipt choices')
+        choice=choices[0]
         if choice.get('finish_reason')=='length':raise AIRequestError('output_limit')
         content=choice['message'].get('content')
     if not isinstance(content,str) or len(content)>16000:raise ValueError('Invalid receipt response')
@@ -261,11 +263,13 @@ def plan(db,room,job,p,client,url,headers,extensions,document,deadline):
         {'role':'user','content':json.dumps(dict(receipt=document,user_message=job.payload.get('text','')),ensure_ascii=False)}],
         **parameters(p),response_format={'type':'json_schema','json_schema':{'name':'receipt_action','strict':True,'schema':Decision.model_json_schema()}})
     with tracked_stream(db,job,p,client,'POST',url.rstrip('/')+'/chat/completions',headers=headers,extensions=extensions,json=body,timeout=httpx.Timeout(min(p.timeout_seconds,remaining),connect=5)) as response:
-        ensure_response(response);raw=b''
+        ensure_response(response);raw=bytearray()
         for chunk in response.iter_bytes():
-            check(job);raw+=chunk
+            check(job);raw.extend(chunk)
             if len(raw)>MAX_RESPONSE_BYTES:raise ValueError('Receipt decision response limit')
-        choice=json.loads(raw)['choices'][0]
+        choices=json.loads(bytes(raw)).get('choices') or []
+        if not choices:raise ValueError('Empty receipt decision choices')
+        choice=choices[0]
         if choice.get('finish_reason')=='length':raise AIRequestError('output_limit')
         content=choice['message'].get('content')
     if not isinstance(content,str) or len(content)>16000:raise ValueError('Invalid receipt decision')

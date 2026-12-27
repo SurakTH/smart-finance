@@ -32,9 +32,18 @@ function safeUrl(value:string){
  return value;
 }
 function CodeBlock({children,...props}:ComponentPropsWithoutRef<'pre'>){
- const ref=useRef<HTMLPreElement>(null),[copied,setCopied]=useState(false);
- async function copy(){try{await navigator.clipboard.writeText(ref.current?.textContent||'');setCopied(true);}catch{setCopied(false);}}
- return <div className="chat-code-block"><div className="chat-code-toolbar"><span>โค้ด / ข้อความ</span><button type="button" onClick={copy} aria-label="คัดลอกโค้ด">{copied?'คัดลอกแล้ว':'คัดลอก'}</button></div><pre {...props} ref={ref} tabIndex={0}>{children}</pre></div>;
+ const ref=useRef<HTMLPreElement>(null),[status,setStatus]=useState<'idle'|'copied'|'error'>('idle');
+ async function copy(){
+  try{
+   await navigator.clipboard.writeText(ref.current?.textContent||'');
+   setStatus('copied');
+   setTimeout(()=>setStatus('idle'),2000);
+  }catch{
+   setStatus('error');
+   setTimeout(()=>setStatus('idle'),2500);
+  }
+ }
+ return <div className="chat-code-block"><div className="chat-code-toolbar"><span>โค้ด / ข้อความ</span><button type="button" onClick={copy} aria-label="คัดลอกโค้ด">{status==='copied'?'คัดลอกแล้ว':status==='error'?'คัดลอกไม่สำเร็จ':'คัดลอก'}</button></div><pre {...props} ref={ref} tabIndex={0}>{children}</pre></div>;
 }
 const components={
  a:({href,children}:ComponentPropsWithoutRef<'a'>)=>href?<a href={href} target={href.startsWith('#')?undefined:'_blank'} rel="noopener noreferrer" referrerPolicy="no-referrer">{children}</a>:<span>{children}</span>,

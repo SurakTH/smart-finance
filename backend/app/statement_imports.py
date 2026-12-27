@@ -20,6 +20,7 @@ from .statement_parsers import ALIASES, MAX_CSV_BYTES, MAX_ROWS, parse_upload
 
 router=APIRouter(prefix='/workspaces/{wid}/imports')
 MAX_BYTES=MAX_CSV_BYTES
+MAX_PENDING_IMPORTS = 20
 KINDS={'expense':'expense','รายจ่าย':'expense','debit':'expense','withdrawal':'expense','income':'income','รายรับ':'income','credit':'income','deposit':'income'}
 
 
@@ -58,6 +59,8 @@ def amount(value):
     if raw.startswith('(') and raw.endswith(')'):
         negative = True
         raw = raw[1:-1].strip()
+    raw = raw.replace('\u2212', '-').replace('\u2013', '-').replace('\u2014', '-')
+    raw = re.sub(r'^(?:thb|บาท)\s*', '', raw, flags=re.IGNORECASE).strip()
     raw = re.sub(r'\s*(?:thb|บาท)$', '', raw, flags=re.IGNORECASE).strip()
     raw = raw.replace(',','').replace('฿','').strip()
     if not raw or raw=='-':return None
@@ -72,14 +75,16 @@ def amount(value):
 
 
 def day(value,mode):
-    value=re.sub(r'\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM|น\.))?$','',value.strip(),flags=re.IGNORECASE).strip()
-    if re.fullmatch(r'\d{4}-\d{2}-\d{2}',value):
-        y,m,d=map(int,value.split('-'))
+    value=value.strip()
+    value=re.sub(r'T\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$','',value,flags=re.IGNORECASE).strip()
+    value=re.sub(r'\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM|น\.))?$','',value,flags=re.IGNORECASE).strip()
+    if re.fullmatch(r'\d{4}[-/]\d{2}[-/]\d{2}',value):
+        y,m,d=map(int,re.split(r'[-/]',value))
     elif re.fullmatch(r'\d{1,2}/\d{1,2}/\d{2,4}',value):
         d,m,y=map(int,value.split('/'))
         if 0<=y<=99:
             y=(2500+y) if y>=40 else (2000+y)
-    elif (named:=re.fullmatch(r'(\d{1,2})[\s\-/]+([^\d\s\-/]+)[\s\-/]+(\d{2,4})',value)):
+    elif (named:=re.fullmatch(r'(\d{1,2})[\s\-/]*([^\d\s\-/]+)[\s\-/]*(\d{2,4})',value)):
         d_raw,m_raw,y_raw=named.groups()
         month=_MONTH_NAMES.get(m_raw.strip().casefold())
         if not month:
@@ -88,7 +93,7 @@ def day(value,mode):
         if 0<=y<=99:
             y=(2500+y) if y>=40 else (2000+y)
     elif mode=='iso':
-        parts=value.split('-');y,m,d=map(int,parts)
+        parts=re.split(r'[-/]',value);y,m,d=map(int,parts)
     else:
         d,m,y=map(int,re.split(r'[/\-.]',value))
         if 0<=y<=99:
@@ -142,6 +147,54 @@ def duplicate(db,wid,account_id,item):
     if db.scalar(select(StatementRow.id).where(StatementRow.workspace_id==wid,StatementRow.account_id==account_id,StatementRow.digest==item['digest']).limit(1)):return 'imported'
     match=db.scalar(select(Entry.id).join(Line,(Line.entry_id==Entry.id)&(Line.workspace_id==Entry.workspace_id)).where(Entry.workspace_id==wid,active_entry(wid),Line.account_id==account_id,Entry.occurred_on==item['occurred_on'],Entry.amount==item['amount'],Entry.kind==item['kind'],Entry.description==item['description']).limit(1))
     return 'possible' if match else 'new'
+
+
+def duplicates_batch(db, wid: str, account_id: str, items: list[dict]) -> list[str]:
+    """Batch duplicate check in 2 set-based SQL queries instead of up to 1,000 per-row queries."""
+    valid = [item for item in items if not item.get('error')]
+    if not valid:
+        return ['invalid' for _ in items]
+    digests = {item['digest'] for item in valid if item.get('digest')}
+    imported_digests = (
+        set(
+            db.scalars(
+                select(StatementRow.digest).where(
+                    StatementRow.workspace_id == wid,
+                    StatementRow.account_id == account_id,
+                    StatementRow.digest.in_(digests),
+                )
+            ).all()
+        )
+        if digests
+        else set()
+    )
+    dates = [item['occurred_on'] for item in valid if item.get('occurred_on')]
+    possible_keys: set[tuple[str, int, str, str]] = set()
+    if dates:
+        min_date, max_date = min(dates), max(dates)
+        entry_rows = db.execute(
+            select(Entry.occurred_on, Entry.amount, Entry.kind, Entry.description)
+            .join(Line, (Line.entry_id == Entry.id) & (Line.workspace_id == Entry.workspace_id))
+            .where(
+                Entry.workspace_id == wid,
+                active_entry(wid),
+                Line.account_id == account_id,
+                Entry.occurred_on >= min_date,
+                Entry.occurred_on <= max_date,
+            )
+        ).all()
+        possible_keys = {(r[0], r[1], r[2], r[3]) for r in entry_rows}
+    out: list[str] = []
+    for item in items:
+        if item.get('error'):
+            out.append('invalid')
+        elif item.get('digest') in imported_digests:
+            out.append('imported')
+        elif (item.get('occurred_on'), item.get('amount'), item.get('kind'), item.get('description')) in possible_keys:
+            out.append('possible')
+        else:
+            out.append('new')
+    return out
 
 
 @router.post('/columns')
@@ -200,9 +253,23 @@ async def preview(
     fingerprints=Counter(r['digest'] for r in rows if not r.get('error'))
     for r in rows:
         if not r.get('error') and fingerprints[r['digest']]>1:r['error']='รหัสอ้างอิงซ้ำในไฟล์ กรุณาตรวจแถวนี้'
-    for item in rows:item['duplicate']=duplicate(db,wid,account.id,item)
+    for item, status in zip(rows, duplicates_batch(db, wid, account.id, rows)):
+        item['duplicate'] = status
     import_rows = [{key: value for key, value in item.items() if key not in ('balance', 'balance_error')}
                    for item in rows]
+    # Keep unconfirmed preview batches bounded per (workspace, user) so shared members never evict each other.
+    stale_ids = db.scalars(
+        select(StatementImport.id)
+        .where(
+            StatementImport.workspace_id == wid,
+            StatementImport.user_id == member.user_id,
+            StatementImport.confirmed_digest.is_(None),
+        )
+        .order_by(StatementImport.created_at.desc(), StatementImport.id.desc())
+        .offset(MAX_PENDING_IMPORTS - 1)
+    ).all()
+    if stale_ids:
+        db.execute(delete(StatementImport).where(StatementImport.id.in_(stale_ids)))
     batch=StatementImport(workspace_id=wid,user_id=member.user_id,account_id=account.id,rows=import_rows)
     db.add(batch);db.flush()
     return {'id':batch.id,'rows':rows,'account_id':account.id,'expires_at':batch.created_at+86400}
@@ -257,7 +324,9 @@ def confirm(wid:str,iid:str,data:Confirmation,member:Membership=Depends(workspac
         if payload!=batch.confirmed_digest:raise HTTPException(409,'ชุดนี้บันทึกไปแล้วด้วยรายการที่ต่างกัน')
         return batch.result
     if batch.created_at+86400<now():raise HTTPException(409,'ตัวอย่างหมดอายุ กรุณาอัปโหลดเพื่อตรวจใหม่')
-    statuses={r.index:duplicate(db,wid,batch.account_id,batch.rows[r.index]) for r in items if r.index<len(batch.rows)}
+    selected_pairs = [(r.index, batch.rows[r.index]) for r in items if r.index < len(batch.rows)]
+    batch_statuses = duplicates_batch(db, wid, batch.account_id, [row for _, row in selected_pairs])
+    statuses = {idx: st for (idx, _), st in zip(selected_pairs, batch_statuses)}
     entries=[];skipped=0
     for selected in items:
         if selected.index>=len(batch.rows):fail('ไม่พบแถวที่เลือก')

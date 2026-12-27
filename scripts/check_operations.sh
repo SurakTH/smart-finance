@@ -20,17 +20,20 @@ elif ! latest=$(find "$mount" -maxdepth 1 -name 'finance-*.dump.tar.gpg' -type f
     failed=1
 fi
 
-if ! workers=$(docker compose ps -q worker) || [[ -z "$workers" ]]; then
-    echo 'The worker service is unavailable' >&2
-    failed=1
-else
-    while IFS= read -r worker; do
-        if ! health=$(docker inspect --format '{{.State.Health.Status}}' "$worker") || [[ "$health" != healthy ]]; then
-            echo 'A worker container is not healthy' >&2
+for service in postgres redis api worker web proxy; do
+    if ! containers=$(docker compose ps -q "$service") || [[ -z "$containers" ]]; then
+        echo "The $service service is unavailable" >&2
+        failed=1
+        continue
+    fi
+    while IFS= read -r cid; do
+        if ! health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid") \
+                || [[ "$health" != healthy && "$health" != running ]]; then
+            echo "A $service container is not healthy ($health)" >&2
             failed=1
         fi
-    done <<< "$workers"
-fi
+    done <<< "$containers"
+done
 
-if (( failed == 0 )); then printf 'Recent encrypted backup and healthy worker verified.\n'; fi
+if (( failed == 0 )); then printf 'Recent encrypted backup and healthy core services verified.\n'; fi
 exit "$failed"

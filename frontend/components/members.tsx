@@ -11,7 +11,10 @@ const role=(v:string)=>v==='owner'?'เจ้าของพื้นที่':
 const date=(n:number)=>new Intl.DateTimeFormat('th-TH',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(n));
 const inviteStates:Record<string,string>={pending:'รอรับคำเชิญ',accepted:'เข้าร่วมแล้ว',revoked:'ยกเลิกแล้ว',expired:'หมดอายุแล้ว'};
 const actions:Record<string,string>={invited:'สร้างคำเชิญ',invite_revoked:'ยกเลิกคำเชิญ',joined:'เข้าร่วมพื้นที่',role_changed:'เปลี่ยนสิทธิ์',removed:'นำสมาชิกออก',left:'ออกจากพื้นที่'};
-export async function memberRequest<T>(url:string,method='GET',body?:object,signal?:AbortSignal):Promise<T>{const r=await fetch('/api'+url,{method,headers:{'X-SF-Request':'1',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:'ทำรายการไม่สำเร็จ กรุณาตรวจข้อมูลแล้วลองใหม่');return d;}
+import {apiRequest} from '../lib/api';
+export async function memberRequest<T>(url:string,method='GET',body?:object,signal?:AbortSignal):Promise<T>{
+ return apiRequest<T>(url,{method,body,signal});
+}
 export function MembersPage({wid,owner,onChanged}:{wid:string;owner:boolean;onChanged:()=>Promise<void>}){
  const base=`/workspaces/${wid}`;
  const [members,setMembers]=useState<Member[]|null>(null),[invites,setInvites]=useState<Invite[]>([]),[events,setEvents]=useState<{items:Event[];total:number}|null>(null),[page,setPage]=useState(1),[revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[email,setEmail]=useState(''),[issued,setIssued]=useState<{token:string;expires:number;email:string}|null>(null),[copied,setCopied]=useState(false),[confirm,setConfirm]=useState<Confirmation|null>(null);

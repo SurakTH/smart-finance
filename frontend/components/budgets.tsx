@@ -5,13 +5,13 @@ import {Plus,ChartPie,ArrowUpRight,Copy,Check,TriangleAlert,Pencil,Trash2,X,Tags
 import {Button} from './ui/button';
 import {MonthPicker} from './reports';
 import type {ManagedAccount} from './services';
+import {apiRequest} from '../lib/api';
+import {formatBaht as money} from '../lib/format';
 type BudgetRow={category_id:string;name:string;amount:number;spent:number;remaining:number;percent:number;status:string};
 type BudgetReport={month:string;items:BudgetRow[];planned:number;spent:number;remaining:number;total_expense:number;unbudgeted_expense:number;unbudgeted_categories:{id:string;name:string;amount:number}[];over_count:number};
-const money=(n:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
 const statusNames:Record<string,string>={healthy:'อยู่ในงบ',near:'ใกล้เต็มงบ',reached:'ใช้ครบงบ',over:'เกินงบ'};
 async function request<T>(path:string,method='GET',body?:object,signal?:AbortSignal):Promise<T>{
- const response=await fetch('/api'+path,{method,headers:{'X-SF-Request':'1',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal});
- const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'ทำรายการไม่สำเร็จ กรุณาตรวจข้อมูลแล้วลองใหม่');return data;
+ return apiRequest<T>(path,{method,body,signal});
 }
 function parseBaht(value:string){if(!/^\d{1,10}(\.\d{1,2})?$/.test(value.trim()))return null;const [whole,fraction='']=value.trim().split('.');const amount=Number(whole)*100+Number(fraction.padEnd(2,'0'));return amount>0&&amount<=100_000_000_000?amount:null;}
 

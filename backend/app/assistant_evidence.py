@@ -12,10 +12,6 @@ def success_claim(text):
     return bool(re.search(r'(?:บันทึก|แก้ไข|เปลี่ยน|ลบ|เพิ่ม|สร้าง|โอน|จ่าย|ปรับ|กลับรายการ).{0,65}(?:สำเร็จ|เรียบร้อย|แล้ว)|(?:saved|updated|deleted|recorded|transferred|reversed|added|done|completed)\b|เสร็จแล้ว|ดำเนินการ.{0,30}แล้ว|จัดให้แล้ว', text, re.I | re.S))
 
 
-def financial_claim(text):
-    return bool(re.search(r'เงิน|หนี้|ออม|งบประมาณ|วงเงิน|กำไร|ขาดทุน|บาท|สตางค์|฿|ยอด(?:เงิน|คงเหลือ|ใช้|ราย|รวม)|รายจ่าย|รายรับ|balance|spent|income|expense|money|debt', text, re.I))
-
-
 def clean(text):
     return re.sub(r'[\\`*_{}\[\]()<>#!|~]', '', str(text)).replace('\n', ' ')[:300]
 

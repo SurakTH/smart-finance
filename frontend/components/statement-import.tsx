@@ -4,11 +4,12 @@ import Link from 'next/link';
 import {FileUp,CheckCircle2,AlertCircle,ArrowRight,Lock} from 'lucide-react';
 import {Button} from './ui/button';
 import {memberRequest as request} from './members';
+import {notifyUnauthorized} from '../lib/api';
 import {StatementReconciliation} from './statement-reconciliation';
 type Account={id:string;name:string;kind:string};
 type Row={index:number;line:number;description:string;occurred_on?:string;kind?:string;amount?:number;balance?:number|null;balance_error?:string;category_id?:string|null;error?:string;duplicate:string};
 type Preview={id:string;rows:Row[];account_id:string;expires_at:number};
-const money=(n:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
+import {formatBaht as money} from '../lib/format';
 const labels:Record<string,string>={date:'วันที่',description:'รายละเอียด',amount:'จำนวนเงิน (+ รับ / − จ่าย)',debit:'เงินออก / Debit',credit:'เงินเข้า / Credit',kind:'ประเภท (ถ้ามี)',category:'หมวดหมู่ (ถ้ามี)',reference:'รหัสอ้างอิงธนาคาร (ถ้ามี)',balance:'ยอดคงเหลือ (ถ้ามี)'};
 const detectExt=(file:File|null)=>{
  if(!file)return '';
@@ -49,6 +50,7 @@ export function StatementImportPage({wid,accounts,onChanged}:{wid:string;account
   const r=await fetch('/api'+base+path,{method:'POST',headers:{'X-SF-Request':'1'},body:data});
   const body=await r.json().catch(()=>({}));
   if(!r.ok){
+   if(r.status===401)notifyUnauthorized();
    const detail=body?.detail;
    if(detail&&typeof detail==='object'){
     const err=new Error(typeof detail.message==='string'?detail.message:'อ่านไฟล์ไม่ได้') as Error & {needsPassword?:boolean;sheets?:string[];selectedSheet?:string};
@@ -120,6 +122,7 @@ export function StatementImportPage({wid,accounts,onChanged}:{wid:string;account
 
  async function build(){
   if(!file)return;
+  const epoch=++generation.current;
   setBusy(true);setError('');
   try{
    const form=new FormData();
@@ -129,15 +132,16 @@ export function StatementImportPage({wid,accounts,onChanged}:{wid:string;account
    form.set('mapping',JSON.stringify({...mapping,...(mode==='signed'?{debit:'',credit:''}:{amount:'',kind:''})}));
    appendParserOptions(form);
    const p:Preview=await upload('/preview',form);
+   if(epoch!==generation.current)return;
    setPreview(p);
    setSelected(Object.fromEntries(p.rows.map(r=>[r.index,!r.error&&r.duplicate==='new'])));
    setCategories(Object.fromEntries(p.rows.map(r=>[r.index,r.category_id||''])));
    setDuplicates({});
    setConfirm(false);
   }catch(e){
-   setError((e as Error).message);
+   if(epoch===generation.current)setError((e as Error).message);
   }finally{
-   setBusy(false);
+   if(epoch===generation.current)setBusy(false);
   }
  }
 
@@ -166,7 +170,7 @@ export function StatementImportPage({wid,accounts,onChanged}:{wid:string;account
   <label>บัญชีที่นำเข้า<select aria-label="บัญชีสำหรับนำเข้า" value={account} disabled={busy} onChange={e=>setAccount(e.target.value)}><option value="">เลือกบัญชี</option>{accounts.filter(a=>a.kind==='asset').map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
   {fileType!=='xlsx'&&fileType!=='pdf'&&<label>การเข้ารหัสไฟล์ (CSV)<select aria-label="การเข้ารหัสไฟล์" value={encoding} disabled={busy} onChange={e=>{setEncoding(e.target.value);if(file)inspect(file,{enc:e.target.value});}}><option value="utf-8-sig">UTF-8 (ทั่วไป)</option><option value="cp874">Thai Windows-874</option></select></label>}
  </div>
- <label className="import-file">ไฟล์ CSV / XLSX / PDF<input type="file" accept=".csv,.xlsx,.pdf,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf" disabled={busy} onChange={e=>inspect(e.target.files?.[0]||null,{resetMeta:true})}/></label>
+ <label className="import-file">ไฟล์ CSV / XLSX / PDF<input type="file" accept=".csv,.xlsx,.pdf,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf" disabled={busy} onChange={e=>{const chosenFile=e.target.files?.[0]||null;e.target.value='';void inspect(chosenFile,{resetMeta:true});}}/></label>
  {(fileType==='pdf'||needsPassword)&&file&&<div className={'import-password-box'+(needsPassword?' needs-attention':'')}>
   <label><span style={{display:'inline-flex',alignItems:'center',gap:5}}><Lock size={14}/> รหัสผ่าน PDF (ถ้ามี · ไม่เก็บลงระบบ)</span><input type="password" aria-label="รหัสผ่าน PDF" autoComplete="off" value={pdfPassword} disabled={busy} onChange={e=>setPdfPassword(e.target.value)} placeholder="กรอกเฉพาะไฟล์ e-Statement ที่ล็อกรหัส"/></label>
   <Button type="button" variant="outline" disabled={busy} onClick={()=>void inspect(file,{pwd:pdfPassword})}>{busy?'กำลังเปิด…':'เปิดอ่าน PDF'}</Button>
@@ -177,9 +181,9 @@ export function StatementImportPage({wid,accounts,onChanged}:{wid:string;account
  </div>}
  <details className="import-example"><summary>ตัวอย่างไฟล์ที่รองรับ</summary><pre>{'วันที่,รายละเอียด,เงินออก,เงินเข้า,หมวดหมู่\n20/10/2569,กาแฟ,80,,อาหารและเครื่องดื่ม\n20/10/2569,เงินเดือน,,30000,เงินเดือน'}</pre><p>ไฟล์ CSV ต้องเริ่มด้วยชื่อคอลัมน์ ส่วนไฟล์ .xlsx และ .pdf ระบบจะช่วยข้ามหัวกระดาษธนาคารและหาแถวหัวตารางให้อัตโนมัติ วันที่รองรับ ค.ศ./พ.ศ. และจำนวนเงินเป็นบาท</p></details>
  {columns.length>0&&<><h3>2. จับคู่คอลัมน์ · {count} รายการ</h3>
- {sampleRows.length>0&&<div className="import-sample-wrap" aria-label="ตัวอย่างข้อมูล 3 แถวแรก"><table><thead><tr>{columns.map(c=><th key={c}>{c}</th>)}</tr></thead><tbody>{sampleRows.map((row,i)=><tr key={i}>{columns.map(c=><td key={c}>{row[c]||''}</td>)}</tr>)}</tbody></table></div>}
- <div className="form-grid"><label>รูปแบบวันที่<select aria-label="รูปแบบวันที่" value={dateFormat} onChange={e=>setDateFormat(e.target.value)}><option value="iso">ปี-เดือน-วัน (2026-10-20)</option><option value="dmy">วัน/เดือน/ปี (20/10/2569)</option></select></label><label>รูปแบบจำนวนเงิน<select aria-label="รูปแบบจำนวนเงิน" value={mode} onChange={e=>setMode(e.target.value)}><option value="split">แยกเงินเข้า / เงินออก</option><option value="signed">คอลัมน์เดียว: บวก = รับ ลบ = จ่าย</option></select></label>{Object.entries(labels).filter(([k])=>mode==='split'?!['amount','kind'].includes(k):!['debit','credit'].includes(k)).map(([key,label])=><label key={key}>{label}<select aria-label={'คอลัมน์ '+label} value={mapping[key]||''} onChange={e=>setMapping({...mapping,[key]:e.target.value})}><option value="">ไม่ใช้คอลัมน์นี้</option>{columns.map(c=><option key={c} value={c}>{c}</option>)}</select></label>)}</div><p className="import-warning"><AlertCircle size={18}/>รายการโอนระหว่างบัญชีและจ่ายบัตรอาจดูเหมือนรายรับ/รายจ่าย กรุณานำออกก่อนบันทึกเพื่อไม่ให้นับซ้ำ</p><Button disabled={busy||!account} onClick={build}>{busy?'กำลังอ่านไฟล์…':'ตรวจรายการก่อนบันทึก'}</Button></>}
- </section>:<section className="panel"><div className="ai-section-heading"><div><h3>3. ตรวจรายการก่อนบันทึก</h3><p className="muted">{accounts.find(a=>a.id===preview.account_id)?.name} · เลือกแล้ว {chosen.length} จาก {preview.rows.length} รายการ</p></div><Button variant="outline" disabled={busy} onClick={()=>{setPreview(null);setConfirm(false);}}>กลับไปแก้คอลัมน์</Button></div><p>เงินเข้า <strong>{money(total('income'))}</strong> · เงินออก <strong>{money(total('expense'))}</strong></p><label>กำหนดหมวดให้รายการที่เลือก<select aria-label="กำหนดหมวดทั้งชุด" disabled={busy||confirm} defaultValue="" onChange={e=>{const c=accounts.find(a=>a.id===e.target.value);if(c)setCategories(old=>({...old,...Object.fromEntries(chosen.filter(r=>r.kind===c.kind).map(r=>[r.index,c.id]))}));e.target.value='';}}><option value="">เลือกหมวด (ใช้เฉพาะประเภทที่ตรงกัน)</option>{accounts.filter(a=>['income','expense'].includes(a.kind)).map(a=><option key={a.id} value={a.id}>{a.kind==='income'?'รับ':'จ่าย'} · {a.name}</option>)}</select></label>
+ {sampleRows.length>0&&<div className="import-sample-wrap" aria-label="ตัวอย่างข้อมูล 3 แถวแรก"><table><thead><tr>{columns.map((c,ci)=><th key={`${ci}:${c}`}>{c}</th>)}</tr></thead><tbody>{sampleRows.map((row,i)=><tr key={i}>{columns.map((c,ci)=><td key={`${ci}:${c}`}>{row[c]||''}</td>)}</tr>)}</tbody></table></div>}
+ <div className="form-grid"><label>รูปแบบวันที่<select aria-label="รูปแบบวันที่" value={dateFormat} onChange={e=>setDateFormat(e.target.value)}><option value="iso">ปี-เดือน-วัน (2026-10-20)</option><option value="dmy">วัน/เดือน/ปี (20/10/2569)</option></select></label><label>รูปแบบจำนวนเงิน<select aria-label="รูปแบบจำนวนเงิน" value={mode} onChange={e=>setMode(e.target.value)}><option value="split">แยกเงินเข้า / เงินออก</option><option value="signed">คอลัมน์เดียว: บวก = รับ ลบ = จ่าย</option></select></label>{Object.entries(labels).filter(([k])=>mode==='split'?!['amount','kind'].includes(k):!['debit','credit'].includes(k)).map(([key,label])=><label key={key}>{label}<select aria-label={'คอลัมน์ '+label} value={mapping[key]||''} onChange={e=>setMapping({...mapping,[key]:e.target.value})}><option value="">ไม่ใช้คอลัมน์นี้</option>{columns.map((c,ci)=><option key={`${ci}:${c}`} value={c}>{c}</option>)}</select></label>)}</div><p className="import-warning"><AlertCircle size={18}/>รายการโอนระหว่างบัญชีและจ่ายบัตรอาจดูเหมือนรายรับ/รายจ่าย กรุณานำออกก่อนบันทึกเพื่อไม่ให้นับซ้ำ</p><Button disabled={busy||!account} onClick={build}>{busy?'กำลังอ่านไฟล์…':'ตรวจรายการก่อนบันทึก'}</Button></>}
+ </section>:<section className="panel"><div className="ai-section-heading"><div><h3>3. ตรวจรายการก่อนบันทึก</h3><p className="muted">{accounts.find(a=>a.id===preview.account_id)?.name} · เลือกแล้ว {chosen.length} จาก {preview.rows.length} รายการ · ตัวอย่างหมดอายุ {new Date(preview.expires_at*1000).toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit'})}</p></div><Button variant="outline" disabled={busy} onClick={()=>{setPreview(null);setConfirm(false);}}>กลับไปแก้คอลัมน์</Button></div><p>เงินเข้า <strong>{money(total('income'))}</strong> · เงินออก <strong>{money(total('expense'))}</strong></p><label>กำหนดหมวดให้รายการที่เลือก<select aria-label="กำหนดหมวดทั้งชุด" disabled={busy||confirm} defaultValue="" onChange={e=>{const c=accounts.find(a=>a.id===e.target.value);if(c)setCategories(old=>({...old,...Object.fromEntries(chosen.filter(r=>r.kind===c.kind).map(r=>[r.index,c.id]))}));e.target.value='';}}><option value="">เลือกหมวด (ใช้เฉพาะประเภทที่ตรงกัน)</option>{accounts.filter(a=>['income','expense'].includes(a.kind)).map(a=><option key={a.id} value={a.id}>{a.kind==='income'?'รับ':'จ่าย'} · {a.name}</option>)}</select></label>
  <div className="import-table-wrap"><table className="import-table"><thead><tr><th>เลือก</th><th>วันที่ / รายละเอียด</th><th>จำนวนเงิน</th><th>หมวดหมู่</th></tr></thead><tbody>{preview.rows.map(r=><tr key={r.index} className={r.error?'import-invalid':''}><td><input type="checkbox" aria-label={'นำเข้าแถว '+r.line} checked={!!selected[r.index]} disabled={busy||confirm||!!r.error||r.duplicate==='imported'} onChange={e=>{setSelected({...selected,[r.index]:e.target.checked});setConfirm(false);}}/></td><td><small>แถว {r.line} · {r.occurred_on||'วันที่ไม่ถูกต้อง'}</small><strong>{r.description}</strong>{r.error&&<span className="expense">{r.error}</span>}{r.duplicate==='imported'&&<span>เคยนำเข้าแล้ว · ข้าม</span>}{r.duplicate==='possible'&&<label className="import-duplicate"><input type="checkbox" aria-label={'อนุญาตรายการอาจซ้ำแถว '+r.line} checked={!!duplicates[r.index]} disabled={busy||confirm} onChange={e=>{setDuplicates({...duplicates,[r.index]:e.target.checked});setConfirm(false);}}/>อาจซ้ำกับรายการเดิม · ยืนยันว่าเป็นคนละรายการ</label>}</td><td className={r.kind==='expense'?'expense':'income'}>{r.amount?`${r.kind==='expense'?'−':'+'}${money(r.amount)}`:'—'}</td><td>{!r.error&&r.duplicate!=='imported'&&<select aria-label={'หมวดแถว '+r.line} disabled={busy||confirm} value={categories[r.index]||''} onChange={e=>{setCategories({...categories,[r.index]:e.target.value});setConfirm(false);}}><option value="">เลือกหมวด</option>{accounts.filter(a=>a.kind===r.kind).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select>}</td></tr>)}</tbody></table></div>
  {!ready&&<p className="muted">เลือกอย่างน้อยหนึ่งรายการ ระบุหมวดให้ครบ และตรวจรายการที่อาจซ้ำ</p>}
  {confirm?<div className="import-confirm"><h3>ยืนยันนำเข้า {chosen.length} รายการ?</h3><p>บัญชี {accounts.find(a=>a.id===preview.account_id)?.name} · รับ {money(total('income'))} · จ่าย {money(total('expense'))}</p><Button variant="outline" disabled={busy} onClick={()=>setConfirm(false)}>ตรวจอีกครั้ง</Button><Button disabled={busy||!ready} onClick={save}>{busy?'กำลังบันทึก…':'ยืนยันและบันทึกทั้งชุด'}</Button></div>:<Button disabled={busy||!ready} onClick={()=>setConfirm(true)}>ทวนก่อนบันทึก {chosen.length} รายการ</Button>}

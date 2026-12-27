@@ -34,7 +34,13 @@ def post(db, wid, user_id, data: TransactionInput, *, _opening_account=None):
     if account.kind not in ('asset','liability'): raise HTTPException(422, 'บัญชีต้นทางไม่ถูกต้อง')
     amount = data.amount
     if data.kind == 'opening':
-        used = db.scalar(select(Line.id).where(Line.workspace_id == wid, Line.account_id == account.id).limit(1))
+        from .reporting import active_entry
+        used = db.scalar(
+            select(Line.id)
+            .join(Entry, (Entry.id == Line.entry_id) & (Entry.workspace_id == Line.workspace_id))
+            .where(Line.workspace_id == wid, Line.account_id == account.id, active_entry(wid))
+            .limit(1)
+        )
         if used and account.id != _opening_account: raise HTTPException(409, 'กำหนดยอดตั้งต้นได้เฉพาะบัญชีที่ยังไม่มีรายการ')
         equity = db.scalar(select(Account).where(Account.workspace_id == wid, Account.kind == 'equity'))
         delta = amount if account.kind == 'asset' else -amount

@@ -12,11 +12,11 @@ ACK = ''
 ACTIVE_STREAM_JOBS: set[str] = set()
 
 
-def submit(db, telegram_id, message_id, text, data=None):
-    return submit_with_job(db, telegram_id, message_id, text, data)[0]
+def submit(db, telegram_id, message_id, text, data=None, *, choice_id: str | None = None):
+    return submit_with_job(db, telegram_id, message_id, text, data, choice_id=choice_id)[0]
 
 
-def submit_with_job(db, telegram_id, message_id, text, data=None):
+def submit_with_job(db, telegram_id, message_id, text, data=None, *, choice_id: str | None = None):
     """Submit a Telegram text/image message.
 
     Returns ``(reply_text, job_meta_or_none)``. ``job_meta`` is populated only
@@ -83,7 +83,12 @@ def submit_with_job(db, telegram_id, message_id, text, data=None):
     recovery = None if image else recovery_request(db, c, link.user_id, text)
     if recovery and not available(db, c):
         recovery = None
-    reply = None if (image or recovery) else handle(db, c, link.user_id, text, allow_model_dialogue=True)
+    reply = None
+    if not image and not recovery and choice_id:
+        from .chat_dialogue import answer_clarification
+        reply = answer_clarification(db, c, link.user_id, text, choice_id=choice_id)
+    if reply is None:
+        reply = None if (image or recovery) else handle(db, c, link.user_id, text, allow_model_dialogue=True)
     if reply is not None:
         message = Message(id=reply_id, workspace_id=c.workspace_id, conversation_id=c.id, role='assistant', content=reply, created_at=message_time(db, c.workspace_id, c.id))
         db.add(message)
@@ -131,6 +136,14 @@ def resolve_callback(db, telegram_id, callback_id, data):
         if room and room.workspace_id == link.workspace_id and room.user_id == link.user_id:
             followup = (room.capture_context or {}).get('ai_followup') or {}
             if followup.get('expires', 0) > now() and followup.get('draft'):
+                idx = int(m_pick[1])
+                pinned_ids = followup.get('telegram_choice_ids')
+                if isinstance(pinned_ids, list) and 0 <= idx < len(pinned_ids):
+                    from .models import Account
+                    chosen = db.scalar(select(Account).where(Account.workspace_id == link.workspace_id, Account.id == pinned_ids[idx]))
+                    if chosen:
+                        return submit(db, telegram_id, f'cb:{callback_id}', chosen.name, choice_id=chosen.id)
+                    return 'ตัวเลือกนี้หมดอายุหรือเปลี่ยนไปแล้วค่ะ'
                 field = followup.get('field', '')
                 target = followup['draft']
                 if field.startswith('transactions.'):
@@ -139,7 +152,6 @@ def resolve_callback(db, telegram_id, callback_id, data):
                         target = target['transactions'][int(parts[1])]
                         field = parts[2]
                 opts = clarification_choices(db, room, target, field)
-                idx = int(m_pick[1])
                 if 0 <= idx < len(opts):
                     return submit(db, telegram_id, f'cb:{callback_id}', opts[idx].name)
         return 'ตัวเลือกนี้หมดอายุหรือเปลี่ยนไปแล้วค่ะ'
@@ -154,6 +166,9 @@ def resolve_callback(db, telegram_id, callback_id, data):
 def reset_room_silent(db, link):
     """Retire pending drafts/jobs/deliveries in the current room without creating a ghost room."""
     from .models import ChatGeneration
+    from .chat_stop import signal_stop
+    from .worker import notify
+    stopped_jobs = []
     if link.conversation_id:
         old = db.get(Conversation, link.conversation_id)
         if old and old.workspace_id == link.workspace_id and old.user_id == link.user_id:
@@ -165,15 +180,22 @@ def reset_room_silent(db, link):
                 if control:
                     control.stop_requested = True
                 job.status = 'cancelled'
+                stopped_jobs.append((old.workspace_id, old.id, job.id))
             for delivery in db.scalars(select(TelegramDelivery).where(TelegramDelivery.workspace_id == old.workspace_id, TelegramDelivery.conversation_id == old.id, TelegramDelivery.user_id == link.user_id, TelegramDelivery.status == 'pending')):
                 delivery.status = 'cancelled'
     link.conversation_id = None
     db.flush()
+    for live in stopped_jobs:
+        signal_stop(live[2])
+        notify(live, 'cancelled')
 
 
 def reset(db, link, old, message_id, input_id, reply_id, text):
     """Called under workspace lock: retire drafts/jobs, preserve history and ledger."""
     from .models import ChatGeneration
+    from .chat_stop import signal_stop
+    from .worker import notify
+    stopped_jobs = []
     old.capture_context = {'telegram_reset': str(message_id)}
     for action in db.scalars(select(ChatAction).where(ChatAction.workspace_id == old.workspace_id, ChatAction.conversation_id == old.id, ChatAction.user_id == link.user_id, ChatAction.status == 'pending')):
         action.status = 'cancelled'
@@ -182,6 +204,7 @@ def reset(db, link, old, message_id, input_id, reply_id, text):
         if control:
             control.stop_requested = True
         job.status = 'cancelled'
+        stopped_jobs.append((old.workspace_id, old.id, job.id))
     for delivery in db.scalars(select(TelegramDelivery).where(TelegramDelivery.workspace_id == old.workspace_id, TelegramDelivery.conversation_id == old.id, TelegramDelivery.user_id == link.user_id, TelegramDelivery.status == 'pending')):
         delivery.status = 'cancelled'
     db.add(Message(id=input_id, workspace_id=old.workspace_id, conversation_id=old.id, role='user', content=text, created_at=message_time(db, old.workspace_id, old.id)))
@@ -194,6 +217,9 @@ def reset(db, link, old, message_id, input_id, reply_id, text):
     db.add(message)
     db.flush()
     queue_message(db, link, room, message)
+    for live in stopped_jobs:
+        signal_stop(live[2])
+        notify(live, 'cancelled')
     return reply
 
 
@@ -241,7 +267,12 @@ def _buttons_for_reply(db, room, row):
                     field = parts[2]
             opts = clarification_choices(db, room, target, field)
             if opts:
-                buttons = [{'text': a.name[:32], 'callback_data': f'cb:pick:{i}'} for i, a in enumerate(opts[:6])]
+                shown = opts[:6]
+                # Pin exact option IDs onto capture_context so cb:pick:{i} stays bound to displayed labels.
+                updated_ctx = dict(ctx)
+                updated_ctx['ai_followup'] = {**followup, 'telegram_choice_ids': [a.id for a in shown]}
+                room.capture_context = updated_ctx
+                buttons = [{'text': a.name[:32], 'callback_data': f'cb:pick:{i}'} for i, a in enumerate(shown)]
                 return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     return None
 
@@ -324,6 +355,8 @@ def claim_for_job(job_id):
             .where(
                 TelegramDelivery.job_id == job_id,
                 TelegramDelivery.status == 'pending',
+                TelegramDelivery.next_attempt <= now(),
+                TelegramDelivery.part == 0,
                 Job.status.in_(['done', 'failed', 'cancelled']),
             )
             .with_for_update(skip_locked=True, of=TelegramDelivery)
@@ -338,6 +371,31 @@ def claim_for_job(job_id):
         row.attempts += 1
         row.next_attempt = now() + 120
         return row.id, int(row.telegram_id), parts, buttons
+
+
+def release_stream_claim(jid, delay=2):
+    """Reset next_attempt after a transient part-0 stream edit failure so delivery_loop retries promptly."""
+    with SessionLocal.begin() as db:
+        row = db.scalar(select(TelegramDelivery).where(TelegramDelivery.id == jid).with_for_update())
+        if not row or row.status != 'pending' or row.part != 0:
+            return
+        row.next_attempt = now() + max(1, int(delay))
+
+
+def advance_stream_part(jid, delivered_parts, total):
+    """Persist incremental multi-chunk progress so partial failures never duplicate sent chunks."""
+    with SessionLocal.begin() as db:
+        row = db.scalar(select(TelegramDelivery).where(TelegramDelivery.id == jid).with_for_update())
+        if not row or row.status != 'pending':
+            return
+        if delivered_parts > row.part:
+            row.part = delivered_parts
+        if row.part >= total:
+            row.attempts = 0
+            row.next_attempt = now()
+            row.status = 'sent'
+        else:
+            row.next_attempt = now() + 5
 
 
 def mark_delivered_all(jid, total):
@@ -420,8 +478,14 @@ async def deliver_once(bot):
 
 
 async def delivery_loop(bot):
+    from pathlib import Path
+    heartbeat = Path('/tmp/sf-telegram-heartbeat')
     while True:
         try:
+            try:
+                heartbeat.touch()
+            except OSError:
+                pass
             worked = await deliver_once(bot)
             await asyncio.sleep(0.1 if worked else 1)
         except Exception:

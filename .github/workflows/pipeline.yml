@@ -45,7 +45,7 @@ jobs:
       - name: Deployment helper checks
         run: |
           python3 -m unittest discover -s scripts/tests -v
-          bash -n scripts/deploy.sh
+          bash -n scripts/deploy.sh scripts/backup.sh scripts/backup_offsite.sh scripts/check_operations.sh
       - name: Prepare ephemeral configuration
         run: python3 scripts/configure.py
       - name: Build cached images and start isolated app

@@ -17,7 +17,7 @@ def version(ws,data):
     if ws.version!=data.version:raise HTTPException(409,'พื้นที่นี้เปลี่ยนไปแล้ว กรุณาเปิดข้อมูลล่าสุด')
 
 
-CONTENT=(m.StatementRow,m.StatementImport,m.AIConnection,m.AssistantPreference,m.AIUsagePolicy,m.AIUsage,m.Entry,m.Proposal,m.Attachment,m.Conversation,m.Job,m.Provider,m.LinkCode,m.TelegramLink,m.Budget,m.EntryRevision,m.Goal,m.GoalMovement,m.RecurringRule,m.RecurringOccurrence,m.Invitation,m.MembershipEvent,m.ChatPreference,m.ChatAction,m.AssistantChange)
+CONTENT=(m.StatementRow,m.StatementImport,m.AIConnection,m.AssistantPreference,m.AIUsagePolicy,m.AIUsage,m.Entry,m.Proposal,m.Attachment,m.Conversation,m.Job,m.Provider,m.TelegramLink,m.Budget,m.EntryRevision,m.Goal,m.GoalMovement,m.RecurringRule,m.RecurringOccurrence,m.Invitation,m.MembershipEvent,m.ChatPreference,m.ChatAction,m.AssistantChange)
 DEFAULTS={('เงินสด','asset'),('ยอดตั้งต้น','equity'),('อาหารและเครื่องดื่ม','expense'),('เดินทาง','expense'),('อื่น ๆ','expense'),('เงินเดือน','income')}
 
 
@@ -29,6 +29,7 @@ def empty(db,wid,uid):
     if not default_accounts(db.execute(select(m.Account.name,m.Account.kind).where(m.Account.workspace_id==wid)).all()):return False
     for model in CONTENT:
         if db.scalar(select(model).where(model.workspace_id==wid).limit(1)) is not None:return False
+    if db.scalar(select(m.LinkCode).where(m.LinkCode.workspace_id==wid,m.LinkCode.expires>m.now()).limit(1)) is not None:return False
     return True
 
 
@@ -40,6 +41,7 @@ def listing(db,uid):
     entries=dict(db.execute(select(m.Entry.workspace_id,func.count()).where(m.Entry.workspace_id.in_(ids)).group_by(m.Entry.workspace_id)).all())
     occupied=set()
     for model in CONTENT:occupied.update(db.scalars(select(model.workspace_id).where(model.workspace_id.in_(ids)).distinct()))
+    occupied.update(db.scalars(select(m.LinkCode.workspace_id).where(m.LinkCode.workspace_id.in_(ids),m.LinkCode.expires>m.now()).distinct()))
     accounts={wid:[] for wid in ids}
     for wid,name,kind in db.execute(select(m.Account.workspace_id,m.Account.name,m.Account.kind).where(m.Account.workspace_id.in_(ids))):accounts[wid].append((name,kind))
     return [dict(id=w.id,name=w.name,role=member.role,version=w.version,archived=w.archived_at is not None,
@@ -65,6 +67,8 @@ def remove(db,wid,uid,data):
     ws=managed(db,wid,uid);version(ws,data)
     if data.confirm_name!=ws.name:raise HTTPException(422,'กรุณาพิมพ์ชื่อพื้นที่ให้ตรงเพื่อยืนยัน')
     if not empty(db,wid,uid):raise HTTPException(409,'พื้นที่มีข้อมูล สมาชิก หรือประวัติแล้ว ใช้เก็บเข้าคลังเพื่อรักษาข้อมูล')
+    db.execute(delete(m.AISettings).where(m.AISettings.workspace_id==wid))
+    db.execute(delete(m.LinkCode).where(m.LinkCode.workspace_id==wid,m.LinkCode.expires<=m.now()))
     db.execute(delete(m.Account).where(m.Account.workspace_id==wid))
     db.execute(delete(m.Membership).where(m.Membership.workspace_id==wid))
     db.delete(ws);db.flush();return {'ok':True}

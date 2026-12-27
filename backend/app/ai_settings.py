@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from . import config
 from .db import get_db
-from .models import AISettings, Provider, Workspace
+from .models import AISettings, Membership, Provider, Workspace
 from .schemas import AISettingsInput, AIRoutesInput, ProviderInput
 from .security import owner, login_limit
 from .ledger import get_scoped
@@ -28,54 +28,104 @@ def settings(db,wid):
         demo_fallback=row.demo_fallback if row else True,
         max_attempted_providers=row.max_attempted_providers if row else 3)
 
-def allowed_ip(value):
-    ip=ipaddress.ip_address(value)
-    if isinstance(ip,ipaddress.IPv6Address) and ip.ipv4_mapped:ip=ip.ipv4_mapped
-    if str(ip) in ('100.100.100.200','fd00:ec2::254'):return False
-    if ip.is_loopback:return True
+_NAT64_PREFIX = ipaddress.ip_network('64:ff9b::/96')
+_CGNAT_PREFIX = ipaddress.ip_network('100.64.0.0/10')
+
+
+def _host_in_allowlist(host: str | None, port: int | None = None) -> bool:
+    if not host or not config.AI_ALLOWED_HOSTS:
+        return False
+    normalized = host.strip().lower().strip('[]')
+    if normalized in config.AI_ALLOWED_HOSTS:
+        return True
+    if port is not None and f'{normalized}:{port}' in config.AI_ALLOWED_HOSTS:
+        return True
+    return False
+
+
+def private_endpoints_allowed(host: str | None = None, port: int | None = None) -> bool:
+    mode = getattr(config, 'AI_PRIVATE_ENDPOINTS', 'auto')
+    if mode == 'allow':
+        return True
+    if _host_in_allowlist(host, port):
+        return True
+    if mode == 'strict':
+        return False
+    return not getattr(config, 'ALLOW_REGISTRATION', False)
+
+
+def allowed_ip(value, *, allow_private: bool = True):
+    ip = ipaddress.ip_address(value)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if str(ip) in ('100.100.100.200', 'fd00:ec2::254'):
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64_PREFIX:
+        return False
+    if ip.is_loopback:
+        return bool(allow_private)
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+        return False
+    if not allow_private:
+        return ip.is_global and not ip.is_private and ip not in _CGNAT_PREFIX
     # Local AI may use LAN, loopback, Docker and Tailscale. Never metadata,
-    # link-local, unspecified or multicast destinations, even through DNS.
-    return not (ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved) and (ip.is_global or ip.is_private or ip.is_loopback or ip in ipaddress.ip_network('100.64.0.0/10'))
+    # link-local, unspecified, multicast, reserved or NAT64 destinations.
+    return ip.is_global or ip.is_private or ip in _CGNAT_PREFIX
+
 
 def custom_endpoint(value):
     """Validate an owner-supplied custom HTTP(S) base URL without echoing it."""
     try:
-        u=urlsplit(value)
-        if u.scheme not in ('http','https') or not u.hostname or u.username is not None or u.password is not None or u.query or u.fragment or (u.port is not None and not 1<=u.port<=65535):raise ValueError()
-        if any(c.isspace() or ord(c)<32 for c in value) or '\\' in value:raise ValueError()
-        host=u.hostname.encode('idna').decode()
-        try:ip=ipaddress.ip_address(host)
-        except ValueError:ip=None
-        if ip is not None and not allowed_ip(str(ip)):raise ValueError()
-        base=value.rstrip('/')
+        u = urlsplit(value)
+        if u.scheme not in ('http', 'https') or not u.hostname or u.username is not None or u.password is not None or u.query or u.fragment or (u.port is not None and not 1 <= u.port <= 65535):
+            raise ValueError()
+        if any(c.isspace() or ord(c) < 32 for c in value) or '\\' in value:
+            raise ValueError()
+        host = u.hostname.encode('idna').decode()
+        port = u.port or (443 if u.scheme == 'https' else 80)
+        allow_private = private_endpoints_allowed(host, port)
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None and not allowed_ip(str(ip), allow_private=allow_private):
+            raise ValueError()
+        base = value.rstrip('/')
         # Accept copied OpenAI-compatible chat URLs as well as base URLs.
         # Match only a literal terminal route, after validating the entire URL.
-        suffix='/chat/completions'
-        if u.path.rstrip('/').endswith(suffix):base=base[:-len(suffix)]
+        suffix = '/chat/completions'
+        if u.path.rstrip('/').endswith(suffix):
+            base = base[:-len(suffix)]
         return base
-    except (ValueError,UnicodeError):
-        raise HTTPException(422,'URL ต้องเป็น HTTP หรือ HTTPS พร้อมพอร์ตที่ถูกต้อง ไม่มีรหัสผ่าน query หรือ fragment และไม่ใช่ metadata/link-local')
+    except (ValueError, UnicodeError):
+        raise HTTPException(422, 'URL ต้องเป็น HTTP หรือ HTTPS พร้อมพอร์ตที่ถูกต้อง ไม่มีรหัสผ่าน query หรือ fragment และอยู่ภายใต้ขอบเขตเครือข่ายที่อนุญาต')
+
 
 def target(p):
     """Resolve and pin custom destinations; keep Host/port and TLS SNI.
 
     Owner-selected local endpoints may reach the server's LAN/Tailscale/Docker
-    network. Named cloud providers remain restricted to public destinations.
+    network when permitted by AI_PRIVATE_ENDPOINTS / AI_ALLOWED_HOSTS.
+    Named cloud providers remain restricted to public destinations.
     """
-    if p.kind=='ollama' and not p.endpoint:
-        return config.OLLAMA_URL.rstrip('/'),{},{}
-    custom=p.kind in ('compatible','ollama')
-    base=p.endpoint if custom else ENDPOINTS[p.kind]
-    base=custom_endpoint(base or config.COMPATIBLE_URL)
-    if p.kind=='ollama' and urlsplit(base).path in ('','/'):base+='/v1'
-    url=httpx.URL(base);port=url.port or (443 if url.scheme=='https' else 80)
+    if p.kind == 'ollama' and not p.endpoint:
+        return config.OLLAMA_URL.rstrip('/'), {}, {}
+    custom = p.kind in ('compatible', 'ollama')
+    base = p.endpoint if custom else ENDPOINTS[p.kind]
+    base = custom_endpoint(base or config.COMPATIBLE_URL)
+    if p.kind == 'ollama' and urlsplit(base).path in ('', '/'):
+        base += '/v1'
+    url = httpx.URL(base)
+    port = url.port or (443 if url.scheme == 'https' else 80)
+    allow_private = custom and private_endpoints_allowed(url.host, port)
     try:
-        addresses=socket.getaddrinfo(url.host,port,type=socket.SOCK_STREAM)
-        ips=list(dict.fromkeys(item[4][0] for item in addresses))
-        if not ips or any(not (allowed_ip(ip) if custom else ipaddress.ip_address(ip).is_global) for ip in ips):raise ValueError()
-    except (OSError,ValueError):
+        addresses = socket.getaddrinfo(url.host, port, type=socket.SOCK_STREAM)
+        ips = list(dict.fromkeys(item[4][0] for item in addresses))
+        if not ips or any(not allowed_ip(ip, allow_private=allow_private) for ip in ips):
+            raise ValueError()
+    except (OSError, ValueError):
         raise ValueError('Endpoint unavailable') from None
-    return str(url.copy_with(host=ips[0])),{'Host':url.netloc.decode()},{'sni_hostname':url.host} if url.scheme=='https' else {}
+    return str(url.copy_with(host=ips[0])), {'Host': url.netloc.decode()}, {'sni_hostname': url.host} if url.scheme == 'https' else {}
 
 def serialize(p):
     from .ai_connections import credential
@@ -162,9 +212,11 @@ def reorder(wid:str,data:AIRoutesInput,db:Session=Depends(get_db,scope='function
     for p in rows:p.priority=positions[p.id]
     return {'ok':True}
 
-def probe(db,wid,pid,models=False):
+def probe(db,wid,pid,models=False,user_id:str|None=None):
     # User-triggered, bounded requests; no financial information or provider errors returned.
     login_limit('ai-probe:'+wid)
+    if user_id:
+        login_limit('ai-probe-user:'+user_id)
     p=get_scoped(db,Provider,wid,pid)
     if p.kind!='ollama' and not settings(db,wid)['cloud_enabled']:
         raise HTTPException(403,'เปิดการใช้ Cloud AI ของพื้นที่ก่อนทดสอบ')
@@ -222,12 +274,12 @@ def probe(db,wid,pid,models=False):
         raise HTTPException(422,message(stage if stage!='request' else diagnose(error))) from None
 
 @router.post('/providers/{pid}/test')
-def test_provider(wid:str,pid:str,db:Session=Depends(get_db,scope='function')):
-    return probe(db,wid,pid)
+def test_provider(wid:str,pid:str,member:Membership=Depends(owner),db:Session=Depends(get_db,scope='function')):
+    return probe(db,wid,pid,user_id=member.user_id)
 
 @router.post('/providers/{pid}/models')
-def list_models(wid:str,pid:str,db:Session=Depends(get_db,scope='function')):
-    return probe(db,wid,pid,True)
+def list_models(wid:str,pid:str,member:Membership=Depends(owner),db:Session=Depends(get_db,scope='function')):
+    return probe(db,wid,pid,True,user_id=member.user_id)
 
 from .ai_connections import install
 install(router)

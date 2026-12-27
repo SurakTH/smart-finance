@@ -1,4 +1,5 @@
 import io
+import logging
 import secrets
 from typing import Literal
 from datetime import date, datetime
@@ -17,7 +18,15 @@ from .ledger import initialize_workspace, post, get_scoped, account_balances
 
 from .reporting import transaction_report, monthly_report, active_entry, insights_report
 
-app = FastAPI(title='Smart Finance', version='0.3.1', docs_url='/docs')
+logger = logging.getLogger('smart_finance.api')
+
+app = FastAPI(
+    title='Smart Finance',
+    version='0.3.1',
+    docs_url='/docs' if config.ENABLE_API_DOCS else None,
+    openapi_url='/openapi.json' if config.ENABLE_API_DOCS else None,
+    redoc_url=None,
+)
 
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -42,12 +51,24 @@ async def security_headers(request: Request, call_next):
             return RawResponse('Forbidden request origin', status_code=403)
     try:
         response = await call_next(request)
-    except Exception:
-        # Do not emit tracebacks containing DB parameters, chat text or secrets.
-        return RawResponse('{"detail":"ระบบไม่สามารถทำรายการได้ กรุณาลองใหม่"}',status_code=500,media_type='application/json',headers={'Cache-Control':'no-store'})
+    except Exception as exc:
+        # Log sanitized metadata only: never emit DB parameters, chat text or secrets.
+        logger.error('unhandled_api_error method=%s path=%s error=%s', request.method, request.url.path, exc.__class__.__name__)
+        return RawResponse(
+            '{"detail":"ระบบไม่สามารถทำรายการได้ กรุณาลองใหม่"}',
+            status_code=500,
+            media_type='application/json',
+            headers={
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+                'Referrer-Policy': 'no-referrer',
+                'X-Frame-Options': 'DENY',
+            },
+        )
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['X-Frame-Options'] = 'DENY'
     return response
 
 @app.get('/health')
@@ -136,6 +157,9 @@ def change_password(data: PasswordChangeInput, request: Request, response: Respo
     invalidate(db,user.id)
     account.password=hasher.hash(data.new_password)
     db.execute(delete(Session).where(Session.user_id==user.id))
+    if data.revoke_telegram:
+        db.execute(delete(TelegramLink).where(TelegramLink.user_id==user.id))
+        db.execute(delete(LinkCode).where(LinkCode.user_id==user.id))
     issue_session(db, user.id, request, response)
     return {'ok':True}
 
@@ -168,6 +192,8 @@ def reset_password(data: ResetPasswordInput, request: Request, db: DBSession=Dep
     user.email_verified_at=now()
     invalidate(db,user.id)
     db.execute(delete(Session).where(Session.user_id==user.id))
+    db.execute(delete(TelegramLink).where(TelegramLink.user_id==user.id))
+    db.execute(delete(LinkCode).where(LinkCode.user_id==user.id))
     return {'ok':True}
 
 @app.get('/auth/email-status')
@@ -196,10 +222,18 @@ def verify_email(data: EmailLinkInput,request: Request,db: DBSession=Depends(get
 def workspaces(user: User = Depends(current_user), db: DBSession = Depends(get_db, scope='function')):
     return [dict(id=w.id,name=w.name,role=m.role) for w,m in db.execute(select(Workspace,Membership).join(Membership).where(Membership.user_id == user.id,Workspace.archived_at.is_(None)))]
 
+MAX_WORKSPACES_PER_USER = 200
+MAX_ACCOUNTS_PER_WORKSPACE = 200
+MAX_PENDING_PROPOSALS = 500
+
 @app.post('/workspaces')
-def add_workspace(data: Named, user: User = Depends(current_user), db: DBSession = Depends(get_db, scope='function')):
+def add_workspace(data: Named, request: Request, user: User = Depends(current_user), db: DBSession = Depends(get_db, scope='function')):
     name=data.name.strip()
     if not name:raise HTTPException(422,'กรุณาระบุชื่อพื้นที่')
+    locked_account(db, user, request)
+    owned_count = db.scalar(select(func.count()).select_from(Membership).where(Membership.user_id == user.id, Membership.role == 'owner')) or 0
+    if owned_count >= MAX_WORKSPACES_PER_USER:
+        raise HTTPException(422, f'สร้างพื้นที่ได้สูงสุด {MAX_WORKSPACES_PER_USER} พื้นที่ต่อบัญชี')
     ws = initialize_workspace(db, user.id, name)
     return {'id':ws.id,'name':ws.name}
 
@@ -209,6 +243,11 @@ def accounts(wid: str, db: DBSession = Depends(get_db, scope='function')):
 
 @app.post('/workspaces/{wid}/accounts', dependencies=[Depends(workspace_member)])
 def add_account(wid: str, data: AccountInput, db: DBSession = Depends(get_db, scope='function')):
+    if not data.name.strip():
+        raise HTTPException(422, 'กรุณาระบุชื่อบัญชีหรือหมวดหมู่')
+    count = db.scalar(select(func.count()).select_from(Account).where(Account.workspace_id == wid)) or 0
+    if count >= MAX_ACCOUNTS_PER_WORKSPACE:
+        raise HTTPException(422, f'สร้างบัญชีและหมวดหมู่ได้สูงสุด {MAX_ACCOUNTS_PER_WORKSPACE} รายการต่อพื้นที่')
     account = Account(workspace_id=wid, **data.model_dump())
     db.add(account); db.flush()
     return {'id':account.id,'name':account.name,'kind':account.kind}
@@ -230,7 +269,7 @@ def transaction(wid: str, data: TransactionInput, member: Membership = Depends(w
 
 
 @app.get('/workspaces/{wid}/transaction-history', dependencies=[Depends(workspace_member)])
-def revision_history(wid: str, page: int = Query(1,ge=1), start: date | None = None, end: date | None = None, db: DBSession = Depends(get_db, scope='function')):
+def revision_history(wid: str, page: int = Query(1,ge=1,le=10000), start: date | None = None, end: date | None = None, db: DBSession = Depends(get_db, scope='function')):
     from .corrections import history
     return history(db,wid,page,start,end)
 
@@ -268,7 +307,7 @@ def dashboard(wid: str, db: DBSession = Depends(get_db, scope='function'), month
     return monthly_report(db,wid,month or datetime.now(ZoneInfo('Asia/Bangkok')).strftime('%Y-%m'))
 
 @app.get('/workspaces/{wid}/transaction-report', dependencies=[Depends(workspace_member)])
-def report_transactions(wid: str, start: date | None = None, end: date | None = None, kind: str | None = None, account_id: str | None = None, category_id: str | None = None, q: str = Query('',max_length=100), page: int = Query(1,ge=1), page_size: int = Query(30,ge=1,le=100), db: DBSession = Depends(get_db, scope='function')):
+def report_transactions(wid: str, start: date | None = None, end: date | None = None, kind: str | None = None, account_id: str | None = None, category_id: str | None = None, q: str = Query('',max_length=100), page: int = Query(1,ge=1,le=10000), page_size: int = Query(30,ge=1,le=100), db: DBSession = Depends(get_db, scope='function')):
     return transaction_report(db,wid,start,end,kind,account_id,category_id,q,page,page_size)
 
 @app.get('/workspaces/{wid}/insights', dependencies=[Depends(workspace_member)])
@@ -282,7 +321,13 @@ def proposals(wid: str, db: DBSession = Depends(get_db, scope='function')):
 
 @app.post('/workspaces/{wid}/proposals', dependencies=[Depends(workspace_member)])
 def add_proposal(wid: str, data: ProposalInput, db: DBSession = Depends(get_db, scope='function')):
-    p = Proposal(workspace_id=wid, **data.model_dump()); db.add(p); db.flush()
+    description = data.description.strip()
+    if not description:
+        raise HTTPException(422, 'กรุณาระบุรายละเอียดรายการ')
+    pending_count = db.scalar(select(func.count()).select_from(Proposal).where(Proposal.workspace_id == wid, Proposal.status == 'pending')) or 0
+    if pending_count >= MAX_PENDING_PROPOSALS:
+        raise HTTPException(422, f'มีรายการรอตรวจสอบใน AI Inbox ครบ {MAX_PENDING_PROPOSALS} รายการแล้ว กรุณายืนยันหรือปฏิเสธบางรายการก่อน')
+    p = Proposal(workspace_id=wid, **{**data.model_dump(), 'description': description}); db.add(p); db.flush()
     return {'id':p.id}
 
 @app.post('/workspaces/{wid}/proposals/{pid}/confirm')
@@ -305,7 +350,7 @@ def reject(wid: str, pid: str, db: DBSession = Depends(get_db, scope='function')
     p.status='rejected'
     return {'ok':True}
 
-def store_image(db, wid, data):
+def normalize_image_bytes(data: bytes) -> tuple[bytes, str]:
     if len(data)>8*1024*1024: raise HTTPException(413,'รูปต้องไม่เกิน 8 MB')
     try:
         with Image.open(io.BytesIO(data)) as img:
@@ -314,7 +359,10 @@ def store_image(db, wid, data):
             buf = io.BytesIO(); img.save(buf,format='JPEG',quality=90)
             clean = buf.getvalue()
     except (UnidentifiedImageError, ValueError, OSError, Image.DecompressionBombError): raise HTTPException(422,'รูปภาพไม่ถูกต้อง')
-    image_hash = __import__('hashlib').sha256(clean).hexdigest()
+    return clean, __import__('hashlib').sha256(clean).hexdigest()
+
+def store_image(db, wid, data, *, normalized: tuple[bytes, str] | None = None):
+    clean, image_hash = normalized if normalized is not None else normalize_image_bytes(data)
     # Same workspace lock avoids duplicate upload races.
     db.scalar(select(Workspace).where(Workspace.id==wid).with_for_update())
     existing = db.scalar(select(Attachment).where(Attachment.workspace_id==wid,Attachment.digest==image_hash))
@@ -335,8 +383,10 @@ def enqueue(db,wid,user_id,task,payload):
 
 @app.post('/workspaces/{wid}/attachments')
 async def upload(wid: str, file: UploadFile = File(...), privacy: Literal['private','standard'] | None = Form(None), text: str = Form('',max_length=4000), member: Membership = Depends(workspace_member), db: DBSession = Depends(get_db, scope='function')):
+    import anyio
     data = await file.read(8*1024*1024+1)
-    image, duplicate = store_image(db,wid,data)
+    normalized = await anyio.to_thread.run_sync(normalize_image_bytes, data)
+    image, duplicate = store_image(db,wid,data,normalized=normalized)
     # store_image holds the workspace lock: repeated clicks cannot enqueue two reads.
     reviewed = db.scalar(select(Proposal.id).where(Proposal.workspace_id==wid,Proposal.attachment_id==image.id).limit(1))
     pending = next((j for j in db.scalars(select(Job).where(Job.workspace_id==wid,Job.task=='extract',Job.status=='pending')) if j.payload.get('attachment_id')==image.id),None)
@@ -457,8 +507,11 @@ def send_message(wid: str, cid: str, data: ChatInput, member: Membership = Depen
 
 @app.post('/workspaces/{wid}/conversations/{cid}/images')
 async def send_chat_image(wid: str, cid: str, file: UploadFile = File(...), text: str = Form('',max_length=4000), member: Membership = Depends(workspace_member), db: DBSession = Depends(get_db, scope='function')):
+    import anyio
     c = owned_conversation(db,wid,cid,member.user_id)
-    image, duplicate = store_image(db,wid,await file.read(8*1024*1024+1))
+    raw = await file.read(8*1024*1024+1)
+    normalized = await anyio.to_thread.run_sync(normalize_image_bytes, raw)
+    image, duplicate = store_image(db,wid,raw,normalized=normalized)
     from .models import now
     c.updated_at=now()
     message=Message(workspace_id=wid,conversation_id=cid,role='user',content=text.strip(),attachment_id=image.id,created_at=message_time(db,wid,cid))
@@ -588,7 +641,7 @@ def goal_allocate(wid: str, gid: str, data: GoalAllocation, member: Membership =
     return allocate(db,wid,member.user_id,gid,data)
 
 @app.get('/workspaces/{wid}/goals/{gid}/allocations', dependencies=[Depends(workspace_member)])
-def goal_allocations(wid: str, gid: str, page: int = Query(1,ge=1), db: DBSession = Depends(get_db, scope='function')):
+def goal_allocations(wid: str, gid: str, page: int = Query(1,ge=1,le=10000), db: DBSession = Depends(get_db, scope='function')):
     from .goals import movements
     return movements(db,wid,gid,page)
 
@@ -614,7 +667,7 @@ def recurring_pause(wid: str,rid: str,data: RecurringPause,db: DBSession = Depen
     return pause(db,wid,rid,data)
 
 @app.get('/workspaces/{wid}/recurring/{rid}/history',dependencies=[Depends(workspace_member)])
-def recurring_history(wid: str,rid: str,page: int = Query(1,ge=1),db: DBSession = Depends(get_db,scope='function')):
+def recurring_history(wid: str,rid: str,page: int = Query(1,ge=1,le=10000),db: DBSession = Depends(get_db,scope='function')):
     from .recurring import history
     return history(db,wid,rid,page)
 
@@ -660,7 +713,7 @@ def leave_workspace(wid: str,member: Membership = Depends(workspace_member),db: 
     return remove(db,wid,member.user_id,member.user_id,leaving=True)
 
 @app.get('/workspaces/{wid}/membership-history',dependencies=[Depends(owner)])
-def membership_history(wid: str,page: int = Query(1,ge=1),db: DBSession = Depends(get_db,scope='function')):
+def membership_history(wid: str,page: int = Query(1,ge=1,le=10000),db: DBSession = Depends(get_db,scope='function')):
     from .members import history
     return history(db,wid,page)
 

@@ -23,7 +23,8 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         temp=Path(folder);keyfile=temp/'key';known=temp/'known_hosts';archive=temp/'source.tar.gz'
         for file,content in ((keyfile,key),(known,hosts)):
-            file.write_text(content+'\n');file.chmod(0o600)
+            fd=os.open(file,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+            with os.fdopen(fd,'w') as handle:handle.write(content+'\n')
         subprocess.run(['git','archive','--format=tar.gz','--output='+str(archive),sha],cwd=root,check=True)
         options=['-i',str(keyfile),'-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),'-o','ConnectTimeout=15']
         remote=f'{user}@{host}';release='/opt/smart-finance/releases/'+sha

@@ -2,11 +2,14 @@
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+import asyncio
 import csv
 import io
+import math
 import re
 from typing import Literal
 import zipfile
+import anyio
 from fastapi import HTTPException
 
 MAX_CSV_BYTES = 2 * 1024 * 1024
@@ -16,8 +19,11 @@ MAX_XLSX_ZIP_ENTRIES = 500
 MAX_XLSX_SCAN_SHEETS = 20
 MAX_ROWS = 500
 MAX_COLS = 50
+MAX_RAW_ROWS = 2000
 MAX_PDF_PAGES = 30
 MAX_SCAN_ROWS = 60
+PARSE_TIMEOUT_SECONDS = 25.0
+_PARSE_SEMAPHORE = asyncio.Semaphore(2)
 
 ALIASES: dict[str, list[str]] = {
     'date': [
@@ -53,7 +59,7 @@ ALIASES: dict[str, list[str]] = {
 
 _ALL_ALIASES = frozenset(a.casefold() for vals in ALIASES.values() for a in vals)
 _FOOTER_RE = re.compile(
-    r'^(?:รวม|ยอดรวม|รวมทั้งสิ้น|สรุป|total|grand total|ending balance|opening balance|brought forward|carried forward|หมายเหตุ|note)\b',
+    r'^(?:รวม|ยอดรวม|รวมทั้งสิ้น|สรุป|total|grand total|ending balance|opening balance|brought forward|carried forward|หมายเหตุ|note)(?:$|[\s:：\-/])',
     re.IGNORECASE,
 )
 
@@ -99,7 +105,7 @@ def _normalize_cell(value) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
-        if value != value:  # NaN
+        if not math.isfinite(value):
             return ''
         dec = Decimal(str(value))
         if dec == dec.to_integral_value():
@@ -243,7 +249,7 @@ def _assemble_table(
     )
 
 
-def parse_csv(raw: bytes, encoding: str) -> ParsedTable:
+def parse_csv(raw: bytes, encoding: str, header_row: int | None = None) -> ParsedTable:
     if len(raw) > MAX_CSV_BYTES:
         raise HTTPException(413, 'ไฟล์ต้องไม่เกิน 2 MB')
     if encoding not in ('utf-8-sig', 'cp874'):
@@ -259,10 +265,26 @@ def parse_csv(raw: bytes, encoding: str) -> ParsedTable:
     except csv.Error:
         dialect = csv.excel
     try:
-        rows = list(csv.reader(io.StringIO(text, newline=''), dialect))
+        all_rows: list[list[str]] = []
+        non_empty_seen = 0
+        for row_idx, r in enumerate(csv.reader(io.StringIO(text, newline=''), dialect), 1):
+            all_rows.append(r)
+            if any(c.strip() for c in r):
+                non_empty_seen += 1
+                if non_empty_seen > MAX_ROWS + MAX_SCAN_ROWS:
+                    raise HTTPException(413, 'นำเข้าได้ไม่เกิน 500 รายการต่อไฟล์')
+            if row_idx >= MAX_RAW_ROWS:
+                break
     except csv.Error:
         _fail('โครงสร้าง CSV ไม่ถูกต้อง')
-    rows = [r for r in rows if any(c.strip() for c in r)]
+    if header_row is not None and header_row > 1:
+        if header_row > len(all_rows):
+            _fail(f'ไม่พบแถวหัวตารางที่แถว {header_row}')
+        all_rows = all_rows[header_row - 1:]
+        chosen_row_no = header_row
+    else:
+        chosen_row_no = 1
+    rows = [r for r in all_rows if any(c.strip() for c in r)]
     if len(rows) < 2:
         _fail('ต้องมีหัวคอลัมน์และอย่างน้อยหนึ่งรายการ')
     headers = [h.strip() for h in rows[0]]
@@ -278,7 +300,7 @@ def parse_csv(raw: bytes, encoding: str) -> ParsedTable:
         rows=[dict(zip(headers, r)) for r in rows[1:]],
         sheets=[],
         selected_sheet='',
-        header_row=1,
+        header_row=chosen_row_no,
     )
 
 
@@ -288,25 +310,37 @@ def _check_xlsx_zip_bounds(raw: bytes) -> None:
             infos = zf.infolist()
             if len(infos) > MAX_XLSX_ZIP_ENTRIES:
                 raise HTTPException(413, 'ไฟล์ XLSX มีโครงสร้างภายในใหญ่เกินขีดจำกัดที่ปลอดภัย')
-            total_uncompressed = sum(max(0, info.file_size) for info in infos)
-            if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
-                raise HTTPException(413, 'ไฟล์ XLSX มีขนาดข้อมูลภายในใหญ่เกินขีดจำกัดที่ปลอดภัย')
+            # Verify actual decompressed stream size, not just spoofable central directory headers.
+            total_uncompressed = 0
+            for info in infos:
+                if info.file_size > MAX_XLSX_UNCOMPRESSED_BYTES:
+                    raise HTTPException(413, 'ไฟล์ XLSX มีขนาดข้อมูลภายในใหญ่เกินขีดจำกัดที่ปลอดภัย')
+                with zf.open(info, 'r') as member:
+                    while True:
+                        chunk = member.read(65536)
+                        if not chunk:
+                            break
+                        total_uncompressed += len(chunk)
+                        if total_uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES:
+                            raise HTTPException(413, 'ไฟล์ XLSX มีขนาดข้อมูลภายในใหญ่เกินขีดจำกัดที่ปลอดภัย')
     except HTTPException:
         raise
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, RuntimeError, OSError):
         _fail('เปิดไฟล์ XLSX ไม่ได้ กรุณาตรวจสอบว่าไฟล์ไม่เสียหายและไม่มีรหัสผ่าน')
 
 
 def _read_sheet_rows(ws) -> list[list[str]]:
     raw_rows: list[list[str]] = []
     non_empty_seen = 0
-    for row in ws.iter_rows(values_only=True):
+    for total_seen, row in enumerate(ws.iter_rows(max_row=MAX_RAW_ROWS, max_col=MAX_COLS, values_only=True), 1):
         cells = [_normalize_cell(v) for v in row[:MAX_COLS]]
         raw_rows.append(cells)
         if any(cells):
             non_empty_seen += 1
             if non_empty_seen > MAX_ROWS + MAX_SCAN_ROWS:
                 raise HTTPException(413, 'นำเข้าได้ไม่เกิน 500 รายการต่อไฟล์')
+        if total_seen >= MAX_RAW_ROWS:
+            break
     return raw_rows
 
 
@@ -446,6 +480,71 @@ def parse_pdf(raw: bytes, password: str = '', header_row: int | None = None) -> 
     return _assemble_table('pdf', merged_rows, [], '', header_row=header_row)
 
 
+def _subprocess_parse_entry(input_path: str, output_path: str) -> None:
+    import pickle
+    try:
+        with open(input_path, 'rb') as fh:
+            fmt, raw, sheet, header_row, pdf_password = pickle.load(fh)
+        if fmt == 'xlsx':
+            table = parse_xlsx(raw, sheet=sheet, header_row=header_row)
+        elif fmt == 'pdf':
+            table = parse_pdf(raw, password=pdf_password, header_row=header_row)
+        else:
+            table = parse_csv(raw, encoding='utf-8-sig', header_row=header_row)
+        payload = ('ok', table)
+    except HTTPException as exc:
+        payload = ('http', exc.status_code, exc.detail)
+    except Exception:
+        payload = ('http', 422, 'ไม่สามารถอ่านไฟล์ได้ กรุณาตรวจสอบว่าไฟล์ไม่เสียหาย')
+    with open(output_path, 'wb') as fh:
+        pickle.dump(payload, fh)
+
+
+def _run_isolated_binary_parse(
+    fmt: str,
+    raw: bytes,
+    sheet: str,
+    header_row: int | None,
+    pdf_password: str,
+    timeout: float = PARSE_TIMEOUT_SECONDS,
+) -> ParsedTable:
+    """Run untrusted PDF/XLSX parsing in a killable spawn subprocess to prevent zombie threads & OOM."""
+    import multiprocessing
+    import os
+    import pickle
+    import tempfile
+
+    fd_in, input_path = tempfile.mkstemp(prefix='sf-parse-in-')
+    fd_out, output_path = tempfile.mkstemp(prefix='sf-parse-out-')
+    try:
+        os.chmod(input_path, 0o600)
+        os.chmod(output_path, 0o600)
+        with os.fdopen(fd_in, 'wb') as fh:
+            pickle.dump((fmt, raw, sheet, header_row, pdf_password), fh)
+        os.close(fd_out)
+        ctx = multiprocessing.get_context('spawn')
+        proc = ctx.Process(target=_subprocess_parse_entry, args=(input_path, output_path), daemon=True)
+        proc.start()
+        proc.join(timeout=timeout)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(timeout=5)
+            raise HTTPException(422, 'ไฟล์ซับซ้อนเกินไปและใช้เวลาอ่านนานเกินกำหนด กรุณาลองส่งออกเป็น CSV หรือลดจำนวนหน้า')
+        if proc.exitcode != 0 or os.path.getsize(output_path) == 0:
+            raise HTTPException(422, 'ไม่สามารถอ่านไฟล์ได้ กรุณาตรวจสอบว่าไฟล์ไม่เสียหายหรือลดขนาดไฟล์')
+        with open(output_path, 'rb') as fh:
+            status, *rest = pickle.load(fh)
+        if status == 'ok':
+            return rest[0]
+        raise HTTPException(rest[0], detail=rest[1])
+    finally:
+        for path in (input_path, output_path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
 async def parse_upload(
     file,
     encoding: str = 'utf-8-sig',
@@ -457,8 +556,16 @@ async def parse_upload(
     if len(raw) > MAX_BINARY_BYTES:
         raise HTTPException(413, 'ไฟล์ต้องไม่เกิน 5 MB (CSV สูงสุด 2 MB)')
     fmt = detect_format(getattr(file, 'filename', '') or '', raw)
-    if fmt == 'xlsx':
-        return parse_xlsx(raw, sheet=sheet, header_row=header_row)
-    if fmt == 'pdf':
-        return parse_pdf(raw, password=pdf_password, header_row=header_row)
-    return parse_csv(raw, encoding=encoding)
+
+    async with _PARSE_SEMAPHORE:
+        if fmt in ('xlsx', 'pdf'):
+            return await anyio.to_thread.run_sync(
+                _run_isolated_binary_parse, fmt, raw, sheet, header_row, pdf_password, PARSE_TIMEOUT_SECONDS
+            )
+        try:
+            return await asyncio.wait_for(
+                anyio.to_thread.run_sync(parse_csv, raw, encoding, header_row),
+                timeout=PARSE_TIMEOUT_SECONDS,
+            )
+        except TimeoutError:
+            raise HTTPException(422, 'ไฟล์ซับซ้อนเกินไปและใช้เวลาอ่านนานเกินกำหนด กรุณาลองส่งออกเป็น CSV หรือลดจำนวนหน้า') from None

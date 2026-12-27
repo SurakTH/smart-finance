@@ -1,5 +1,6 @@
 """Account email links. Only trusted HTTP handlers may consume tokens."""
 import json
+import logging
 import secrets
 import smtplib
 import ssl
@@ -10,6 +11,7 @@ from . import config
 from .models import User, EmailToken, now
 from .security import digest
 
+logger = logging.getLogger('smart_finance.email')
 GENERIC = 'หากอีเมลนี้มีบัญชี ระบบจะส่งลิงก์ให้เมื่อเปิดใช้งานการส่งอีเมลแล้ว กรุณาตรวจกล่องจดหมายและสแปม'
 
 def available():
@@ -64,21 +66,71 @@ def cleanup(db):
 def deliver_once():
     from .db import SessionLocal
     if not available():return False
+    token_hash = None
+    payload = None
+    attempts = 0
+    # Phase 1: Lease the pending token in a short transaction and release DB locks before SMTP I/O.
     with SessionLocal.begin() as db:
-        candidate=db.execute(select(EmailToken.token_hash,EmailToken.user_id).where(EmailToken.delivery=='pending',EmailToken.next_attempt<=now()).order_by(EmailToken.next_attempt).limit(1)).first()
-        if not candidate:return False
-        db.scalar(select(User).where(User.id==candidate.user_id).with_for_update())
-        token=db.scalar(select(EmailToken).where(EmailToken.token_hash==candidate.token_hash).with_for_update().execution_options(populate_existing=True))
-        if token.delivery!='pending':return False
-        if token.used or token.expires<=now():
-            token.delivery='cancelled';token.encrypted_payload=None
+        candidate = db.execute(
+            select(EmailToken.token_hash, EmailToken.user_id)
+            .where(EmailToken.delivery == 'pending', EmailToken.next_attempt <= now())
+            .order_by(EmailToken.next_attempt)
+            .limit(1)
+        ).first()
+        if not candidate:
+            return False
+        db.scalar(select(User).where(User.id == candidate.user_id).with_for_update())
+        token = db.scalar(
+            select(EmailToken)
+            .where(EmailToken.token_hash == candidate.token_hash)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        if not token or token.delivery != 'pending' or token.next_attempt > now():
+            return False
+        if token.used or token.expires <= now() or not token.encrypted_payload:
+            token.delivery = 'cancelled'
+            token.encrypted_payload = None
             return True
-        token.attempts+=1
+        if token.attempts >= 3:
+            token.delivery = 'failed'
+            token.encrypted_payload = None
+            return True
+        token.attempts += 1
+        attempts = token.attempts
+        # Lease window (120s) prevents concurrent delivery without holding locks during SMTP I/O.
+        token.next_attempt = now() + 120
+        token_hash = token.token_hash
         try:
-            send(json.loads(config.cipher().decrypt(token.encrypted_payload.encode())))
-            token.delivery='sent';token.encrypted_payload=None
-        except Exception:
-            # Store no exception text, address, credential or message body.
-            if token.attempts>=3:token.delivery='failed';token.encrypted_payload=None
-            else:token.next_attempt=now()+60*token.attempts
-        return True
+            payload = json.loads(config.cipher().decrypt(token.encrypted_payload.encode()))
+        except Exception as exc:
+            logger.warning('email_decrypt_failed error=%s', exc.__class__.__name__)
+            token.delivery = 'failed'
+            token.encrypted_payload = None
+            return True
+    # Phase 2: Perform blocking SMTP I/O with zero DB locks held.
+    delivered = False
+    try:
+        send(payload)
+        delivered = True
+    except Exception as exc:
+        logger.warning('email_delivery_failed attempt=%d error=%s', attempts, exc.__class__.__name__)
+    # Phase 3: Persist final status in a short transaction.
+    with SessionLocal.begin() as db:
+        token = db.scalar(
+            select(EmailToken)
+            .where(EmailToken.token_hash == token_hash)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if not token or token.delivery != 'pending':
+            return True
+        if delivered:
+            token.delivery = 'sent'
+            token.encrypted_payload = None
+        elif token.attempts >= 3:
+            token.delivery = 'failed'
+            token.encrypted_payload = None
+        else:
+            token.next_attempt = now() + 60 * token.attempts
+    return True

@@ -39,7 +39,7 @@ try:
         run(['pg_restore','--exit-on-error','-U','finance','-d',name],stdin=data)
     if not check_query('SELECT version_num FROM alembic_version', 'Migration revision mismatch').strip():
         raise RuntimeError('Missing restored migration revision')
-    for table in ('users','sessions','two_factors','workspaces','accounts','entries','lines','attachments','proposals','providers','ai_connections','statement_imports','statement_rows','ai_settings','budgets','entry_revisions','goals','goal_movements','recurring_rules','recurring_occurrences','memberships','invitations','membership_events','conversations','messages','jobs','chat_generations','telegram_deliveries','telegram_links','chat_preferences','chat_actions','assistant_changes','email_tokens','assistant_preferences','ai_usage_policies','ai_usage'):
+    for table in ('users','sessions','two_factors','workspaces','accounts','entries','lines','attachments','proposals','providers','ai_connections','statement_imports','statement_rows','ai_settings','budgets','entry_revisions','goals','goal_movements','recurring_rules','recurring_occurrences','memberships','invitations','membership_events','conversations','messages','jobs','chat_generations','telegram_deliveries','telegram_links','link_codes','chat_preferences','chat_actions','assistant_changes','email_tokens','assistant_preferences','ai_usage_policies','ai_usage'):
         sql=f'SELECT count(*) FROM {table}'
         check_query(sql, 'Row count mismatch; stop writes before verifying a fresh backup')
     query='SELECT count(*) FROM (SELECT entry_id FROM lines GROUP BY entry_id HAVING sum(signed_amount)<>0) unbalanced'
@@ -58,7 +58,7 @@ try:
     spaces='SELECT id,name,archived_at,version,ai_epoch FROM workspaces ORDER BY id'
     email_links='SELECT token_hash,user_id,purpose,expires,used,delivery,encrypted_payload,attempts,next_attempt FROM email_tokens ORDER BY token_hash'
     ai_options='SELECT workspace_id,cloud_enabled,demo_fallback,max_attempted_providers FROM ai_settings ORDER BY workspace_id'
-    ai_providers='SELECT id,workspace_id,connection_id,kind,model,task,priority,encrypted_key,name,endpoint,enabled,timeout_seconds,retries,max_tokens,temperature,reasoning_effort,supports_images FROM providers ORDER BY id'
+    ai_providers='SELECT id,workspace_id,connection_id,kind,model,task,priority,encrypted_key,name,endpoint,enabled,timeout_seconds,retries,max_tokens,temperature,reasoning_effort,supports_images,harness_profile FROM providers ORDER BY id'
     connections='SELECT id,workspace_id,name,kind,endpoint,encrypted_key FROM ai_connections ORDER BY id'
     imports='SELECT id,workspace_id,user_id,account_id,rows,created_at,confirmed_digest,result FROM statement_imports ORDER BY id'
     imported_rows='SELECT id,workspace_id,account_id,digest,entry_id FROM statement_rows ORDER BY id'

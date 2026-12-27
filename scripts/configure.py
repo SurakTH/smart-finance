@@ -10,4 +10,4 @@ template = template.replace('POSTGRES_PASSWORD=\n','POSTGRES_PASSWORD='+secrets.
 template = template.replace('ENCRYPTION_KEY=\n','ENCRYPTION_KEY='+base64.urlsafe_b64encode(os.urandom(32)).decode()+'\n')
 fd=os.open(root/'.env',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
 with os.fdopen(fd,'w') as f: f.write(template)
-print('Created .env (permissions 0600). Configure APP_ORIGIN before deployment.')
+print('Created .env (permissions 0600). Configure APP_ORIGIN and set COOKIE_SECURE=true when using HTTPS.')

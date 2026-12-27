@@ -204,6 +204,7 @@ class PasswordChangeInput(BaseModel):
     current_password: str = Field(min_length=1,max_length=200)
     new_password: str = Field(min_length=12,max_length=200)
     confirm_password: str = Field(min_length=12,max_length=200)
+    revoke_telegram: bool = Field(default=True, strict=True)
     @field_validator('new_password')
     @classmethod
     def nonblank_password(cls,value):

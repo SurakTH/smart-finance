@@ -33,6 +33,52 @@ class Suggestion(TransactionSuggestion):
     intent: Literal['create','clarify','chat'] = Field(...)
     transactions: list[TransactionSuggestion] | None = Field(default=None,min_length=1,max_length=10,description='Separate prices require separate transactions: rice55+water20 =>5500 and2000 satang, not7500.')
     continue_draft: bool = False
+    receipt_paid_satang: int | None = Field(default=None,strict=True,ge=0,le=100_000_000_000,description='When reading a payment slip directly, the final net amount actually paid in integer SATANG.')
+    receipt_gross_satang: int | None = Field(default=None,strict=True,ge=0,le=100_000_000_000,description='Optional printed gross/pre-discount total in integer SATANG if shown on slip.')
+    receipt_discount_satang: int | None = Field(default=None,strict=True,ge=0,le=100_000_000_000,description='Optional printed discount/subsidy in integer SATANG if shown on slip.')
+    receipt_fee_satang: int | None = Field(default=None,strict=True,ge=0,le=100_000_000_000,description='Optional printed fee in integer SATANG if shown on slip.')
+    receipt_date_readable: bool | None = Field(default=None,description='Set false if the receipt date is unreadable/cropped so backend asks user instead of guessing today.')
+
+
+def _synthesize_direct_receipt(data: Suggestion, attachment_id: str | None) -> dict | None:
+    """Build validated receipt metadata from 1-call Standard vision fields."""
+    if not attachment_id:
+        return None
+    has_meta = any(
+        getattr(data, key, None) is not None
+        for key in ('receipt_paid_satang', 'receipt_gross_satang', 'receipt_discount_satang', 'receipt_fee_satang', 'receipt_date_readable')
+    )
+    if not has_meta:
+        return None
+    paid = data.receipt_paid_satang
+    gross = data.receipt_gross_satang
+    discount = data.receipt_discount_satang
+    fee = data.receipt_fee_satang
+    warnings = []
+    if paid is not None and gross is not None and discount is not None and paid not in (gross - discount, gross - discount + (fee or 0)):
+        paid = None
+        warnings.append('conflicting_amounts')
+    if paid == 0:
+        warnings.append('zero_paid')
+    if fee:
+        warnings.append('check_fee')
+    occurred = data.occurred_on.isoformat() if (data.occurred_on and data.receipt_date_readable is not False) else None
+    if data.receipt_date_readable is False:
+        warnings.append('date_unreadable')
+    return dict(
+        version=2,
+        is_receipt=True,
+        currency='THB',
+        paid_satang=paid,
+        gross_satang=gross,
+        subsidy_satang=discount,
+        fee_satang=fee,
+        paid_label='direct_vision',
+        occurred_on=occurred,
+        merchant=data.description,
+        kind=data.kind if data.kind in ('income', 'expense') else 'unknown',
+        warnings=list(dict.fromkeys(warnings)),
+    )
 
 
 _SHARED_BATCH_FIELDS = (
@@ -49,6 +95,7 @@ def single_item(data, attachment_id=None):
     if item.intent != 'create':
         return data
     fields = ('kind', 'description', 'amount', 'account_id', 'category_id', 'other_account_id', 'account', 'category', 'other_account', 'occurred_on')
+    receipt_fields = ('receipt_paid_satang', 'receipt_gross_satang', 'receipt_discount_satang', 'receipt_fee_satang', 'receipt_date_readable')
     source = str(data.attachment_id) if data.attachment_id else attachment_id or (str(item.attachment_id) if item.attachment_id else None)
     if item.attachment_id and str(item.attachment_id) != source:
         return data
@@ -62,6 +109,9 @@ def single_item(data, attachment_id=None):
     value = {**item.model_dump(mode='json', exclude_unset=True)}
     for key in fields:
         if getattr(item, key) is None and getattr(data, key) is not None and key in root_dump:
+            value[key] = root_dump[key]
+    for key in receipt_fields:
+        if key in root_dump and root_dump[key] is not None:
             value[key] = root_dump[key]
     value.update(intent='create', continue_draft=data.continue_draft)
     if data.category_choice == 'ask':
@@ -208,7 +258,7 @@ def clarification_choices(db,c,draft,field):
     return list(db.scalars(query.order_by(Account.name,Account.id)))
 
 
-def answer_clarification(db,c,user_id,text):
+def answer_clarification(db,c,user_id,text,*,choice_id:str|None=None):
     """An exact answer to an active reference question fills only that field.
 
     Other prose still goes to the model. Never interpret a substring, an ordinal,
@@ -225,7 +275,10 @@ def answer_clarification(db,c,user_id,text):
         if index>=len(items):return None
         draft['transactions']=[dict(item) for item in items];target=draft['transactions'][index];field=parts[2]
     options=clarification_choices(db,c,target,field)
-    matches=[a for a in options if a.name.strip().casefold()==text.strip().casefold()]
+    if choice_id:
+        matches=[a for a in options if a.id==choice_id]
+    else:
+        matches=[a for a in options if a.name.strip().casefold()==text.strip().casefold()]
     if len(matches)!=1:return None
     from .models import Job
     if db.scalar(select(Job.id).where(Job.workspace_id==c.workspace_id,Job.user_id==user_id,Job.task=='chat',Job.status=='pending',Job.payload['conversation_id'].as_string()==c.id).limit(1)):
@@ -237,7 +290,7 @@ def answer_clarification(db,c,user_id,text):
     return resolve(db,c,user_id,json.dumps(draft,ensure_ascii=False),source_message_id=pending.get('source_message_id'))
 
 
-def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=False,*,source_message_id=None):
+def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=False,_parent_receipt=None,*,source_message_id=None):
     """Validate every ID/type; user confirmation always happens in a separate HTTP request."""
     try:
         data=Suggestion.model_validate_json(output.removeprefix('```json').removeprefix('```').removesuffix('```').strip())
@@ -254,13 +307,22 @@ def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=
         if _collect or data.intent!='create' or any(getattr(data,k) is not None for k in ('kind','description','amount','account_id','category_id','other_account_id','occurred_on')):
             return 'ข้อมูลชุดรายการไม่ชัดค่ะ กรุณาส่งรายละเอียดใหม่ ยังไม่ได้บันทึก'
         image_id=str(data.attachment_id) if data.attachment_id else attachment_id
+        batch_receipt = None
+        if image_id:
+            from .receipt_reader import current
+            batch_receipt = current(c, image_id) or _synthesize_direct_receipt(data, image_id)
+            if batch_receipt and batch_receipt.get('paid_label') == 'direct_vision':
+                c.capture_context = {
+                    **(c.capture_context or {}),
+                    'receipt_reading': {'attachment_id': image_id, 'signature': 'direct_vision', 'document': batch_receipt, 'expires': now() + 900},
+                }
         if data.category_choice=='ask':
             data=data.model_copy(update={'category_choice':'auto','transactions':[item.model_copy(update={'category_choice':'ask'}) for item in data.transactions]})
         items=[]
         for index,item in enumerate(data.transactions,1):
             if item.intent!='create' or (item.attachment_id and str(item.attachment_id)!=image_id):
                 return f'รายการที่ {index} ไม่ตรงกับชุดนี้ค่ะ ยังไม่ได้บันทึก'
-            value=resolve(db,c,user_id,item.model_dump_json(),image_id,_collect=True,_receipt_item=True,source_message_id=source_message_id)
+            value=resolve(db,c,user_id,item.model_dump_json(),image_id,_collect=True,_receipt_item=True,_parent_receipt=batch_receipt,source_message_id=source_message_id)
             if not isinstance(value,dict):
                 context=dict(c.capture_context or {});pending=context.get('ai_followup')
                 if pending and pending.get('expires',0)>now():
@@ -269,10 +331,11 @@ def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=
                 return f'รายการที่ {index}: '+value
             items.append(value)
         if attachment_id:
-            from .receipt_reader import current
-            receipt=current(c,image_id)
-            if receipt and receipt.get('is_receipt') and (receipt.get('paid_satang') is None or sum(v['transaction']['amount'] for v in items)!=receipt['paid_satang']):
+            receipt = batch_receipt
+            if receipt and receipt.get('is_receipt') and (receipt.get('paid_satang') is None or sum(v['transaction']['amount'] for v in items) != receipt['paid_satang']):
                 return 'ยอดรายการย่อยรวมไม่ตรงกับยอดจ่ายจริงจากสลิปค่ะ กรุณาตรวจยอดของแต่ละรายการ ยังไม่ได้บันทึกทั้งชุด'
+            if receipt and receipt.get('is_receipt'):
+                return prepare_review(db, c, user_id, dict(type='transactions', items=items, attachment_id=image_id, receipt=receipt))
         return prepare_review(db,c,user_id,dict(type='transactions',items=items,attachment_id=image_id))
     if data.intent=='chat':
         # Treat prose as untrusted, just like ordinary model chat. It never binds a review.
@@ -283,8 +346,13 @@ def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=
         owned=db.scalar(select(Message.id).where(Message.workspace_id==c.workspace_id,Message.conversation_id==c.id,Message.role=='user',Message.attachment_id==image_id).limit(1))
         if not owned:return 'ไม่พบรูปนี้ในบทสนทนาของคุณค่ะ ยังไม่ได้บันทึก'
         from .receipt_reader import current
-        receipt=current(c,image_id)
+        receipt=_parent_receipt if _parent_receipt is not None else (current(c,image_id) or _synthesize_direct_receipt(data, image_id))
         if receipt and not receipt.get('is_receipt'):receipt=None
+        if receipt and receipt.get('paid_label') == 'direct_vision' and not _collect:
+            c.capture_context = {
+                **(c.capture_context or {}),
+                'receipt_reading': {'attachment_id': image_id, 'signature': 'direct_vision', 'document': receipt, 'expires': now() + 900},
+            }
         if receipt:
             updates={}
             if attachment_id:
@@ -292,8 +360,10 @@ def resolve(db,c,user_id,output,attachment_id=None,_collect=False,_receipt_item=
                 # the language model to convert 18 baht into satang again. Later
                 # explicit user edits still use the normal continuing-draft path.
                 paid=receipt.get('paid_satang')
-                if not _receipt_item:updates['amount']=paid if paid and paid>0 else None
-                updates['occurred_on']=date.fromisoformat(receipt['occurred_on']) if receipt.get('occurred_on') else None
+                if not _receipt_item and (receipt.get('paid_label') != 'direct_vision' or paid is not None or 'conflicting_amounts' in receipt.get('warnings', [])):
+                    updates['amount']=paid if paid and paid>0 else None
+                if receipt.get('paid_label') != 'direct_vision' or 'date_unreadable' in receipt.get('warnings', []):
+                    updates['occurred_on']=date.fromisoformat(receipt['occurred_on']) if receipt.get('occurred_on') else None
             if not _receipt_item and data.amount is None and receipt.get('paid_satang',0) and receipt['paid_satang']>0:updates['amount']=receipt['paid_satang']
             if data.occurred_on is None and receipt.get('occurred_on'):updates['occurred_on']=date.fromisoformat(receipt['occurred_on'])
             if updates:data=data.model_copy(update=updates)

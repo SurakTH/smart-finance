@@ -29,10 +29,11 @@ from .harness_profile import capabilities
 
 READ_ONLY_TOOLS = frozenset({'fetch_finance', 'lookup_workspace', 'calculate', 'reconcile_statement'})
 DRAFT_TOOLS = frozenset({'prepare_transaction', 'prepare_correction', 'prepare_management_plan', 'prepare_inbox_action'})
+_NO_STREAM_OPTIONS_PROVIDERS: set[str] = set()
 
 
 def converse(db, job, p, client, url, headers, extensions, messages, deadline, read_budget, sandbox=None):
-    room = sandbox.room if sandbox else get_scoped(db, Conversation, job.workspace_id, job.payload['conversation_id'])
+    room = sandbox.room if sandbox else (getattr(job, '_room_snapshot', None) or get_scoped(db, Conversation, job.workspace_id, job.payload['conversation_id']))
     if not sandbox:
         from .assistant_data import authorize
         authorize(db, job, room)
@@ -86,7 +87,8 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
     structured = False
     native_failed = False
     repair_batch = False
-    include_usage_supported = True
+    provider_key = str(getattr(p, 'id', '') or '')
+    include_usage_supported = provider_key not in _NO_STREAM_OPTIONS_PROVIDERS
     TOOLKIT_BY_TOOL = {
         'prepare_management_plan': 'management',
         'prepare_correction': 'corrections',
@@ -196,15 +198,24 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                 if 'text/event-stream' in response.headers.get('content-type', ''):
                     answer = read_stream(response, job, deadline=deadline, allow_unknown_tools=True)
                 else:
-                    raw = b''
+                    raw = bytearray()
                     for chunk in response.iter_bytes():
-                        raw += chunk
+                        check_stop(job)
+                        if time.monotonic() > deadline:
+                            raise AIRequestError('timeout')
+                        raw.extend(chunk)
                         if len(raw) > MAX_RESPONSE_BYTES:
                             raise ValueError('Response too large')
-                    answer = completion_choice(json.loads(raw)['choices'][0], allow_unknown_tools=True)
+                    parsed_raw = json.loads(bytes(raw))
+                    choices = parsed_raw.get('choices') if isinstance(parsed_raw, dict) else None
+                    if not isinstance(choices, list) or not choices:
+                        raise ValueError('Empty choices')
+                    answer = completion_choice(choices[0], allow_unknown_tools=True)
         except AIRequestError as error:
             if include_usage_supported and 'stream_options' in body and error.http_status in (400, 422) and error.field == 'stream_options':
                 include_usage_supported = False
+                if provider_key:
+                    _NO_STREAM_OPTIONS_PROVIDERS.add(provider_key)
                 return request(final)
             if (
                 caps.json_schema_fallback and not final and not structured and not sandbox
@@ -268,7 +279,7 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                     batched_ids.update(c.call_id for c in batch.calls)
                     queued.extend(batch.calls)
                     answer = queued.pop(0)
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, RuntimeError, OSError) as error:
             check_stop(job, True)
             if sandbox:
                 raise
@@ -277,6 +288,20 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
             cache = getattr(job, '_read_cache', {})
             cached = bool(cache) and getattr(job, '_read_cache_actor', None) == identity(job)
             if not direct and not cached:
+                from .ai_errors import diagnose
+                err_code = diagnose(error)
+                partial = (getattr(error, 'partial_text', '') or '').strip()
+                cut_mid_number = bool(re.search(r'[0-9๐-๙][.,]?$', partial))
+                if err_code in ('output_limit', 'timeout') and len(partial) >= 40 and not cut_mid_number:
+                    verdict = general_reply(partial, job.payload.get('text', ''))
+                    if verdict not in (evidence.UNVERIFIED, evidence.NO_WRITE) and not claims_review(verdict):
+                        note = (
+                            '\n\n---\n_หมายเหตุ: คำตอบถูกตัดเพราะถึงเพดาน output tokens ของโมเดล แนะนำเพิ่ม max_tokens หรือลดระดับ Thinking ในหน้าตั้งค่า AI_'
+                            if err_code == 'output_limit'
+                            else '\n\n---\n_หมายเหตุ: คำตอบถูกตัดเพราะเกินเวลารอ (Timeout) แนะนำเพิ่ม Timeout หรือลดระดับ Thinking ในหน้าตั้งค่า AI_'
+                        )
+                        record(job, 'synthesis', status='limited', error=err_code)
+                        return AssistantReply(verdict + note)
                 raise
             from .ai_errors import diagnose
             err_code = diagnose(error)
@@ -285,7 +310,9 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
             if direct:
                 partial = (getattr(error, 'partial_text', '') or '').strip()
                 if err_code in ('output_limit', 'timeout'):
-                    if len(partial) >= 40:
+                    # Do not persist a partial answer cut off mid-number (e.g. "1,2" truncated from "1,250.00").
+                    cut_mid_number = bool(re.search(r'[0-9๐-๙][.,]?$', partial))
+                    if len(partial) >= 40 and not cut_mid_number:
                         try:
                             validated = natural(job, partial, strict_numbers=(caps.name == 'compact'))
                             note = (
@@ -625,8 +652,13 @@ def converse(db, job, p, client, url, headers, extensions, messages, deadline, r
                 try:
                     if repair_base:
                         from .assistant_tools import merge_repair
-                        answer.draft = merge_repair(answer.draft, repair_base)
+                        answer.draft = merge_repair(answer.draft, repair_base, room=room)
                     answer.draft = named_references(db, room, answer.draft)
+                except json.JSONDecodeError:
+                    invalid(answer, dict(error='invalid_arguments', issues=[dict(field='arguments', code='invalid_json')], message='Fix malformed JSON arguments using the tool schema. Never ask the user for JSON.'))
+                    if repairs >= 2:
+                        return AssistantReply(UNPREPARED)
+                    continue
                 except ValidationError as error:
                     from .tool_arguments import issues
                     invalid(answer, dict(error='invalid_arguments', issues=issues(error), message='Fix these fields using the tool schema. Never ask the user for JSON or satang.'))

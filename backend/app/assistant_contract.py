@@ -11,6 +11,8 @@ def claims_review(text):
     plain=re.sub(r'[*_`“”"\'‘’]','',text)
     if re.search(r'(?:รายการ|แผน|ข้อเสนอ)(?:ที่)?\s*รอ(?:การ)?ยืนยัน|(?:รายการ|แผน|ข้อเสนอ)(?:ที่)?\s*รอ(?:การ)?การยืนยัน',plain):
         return True
+    if re.search(r'\b(?:type|reply|send)\s+(?:["\']?ยืนยัน["\']?|confirm)\s+(?:to\s+confirm|to\s+save|now)\b|\bdraft\s+(?:is\s+)?(?:ready|waiting|pending)\s+(?:for\s+)?confirmation\b', plain, re.I):
+        return True
     for match in re.finditer(r'(?:พิมพ์|ตอบ|ส่ง)\s*(?:คำว่า\s*)?ยืนยัน',plain):
         prefix=plain[max(0,match.start()-55):match.start()]
         clause=re.split(r'[.!?\n]',prefix)[-1]

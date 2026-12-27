@@ -6,7 +6,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import select, or_, and_
+from sqlalchemy import select, or_, and_, func
 from .models import Account, Entry, now
 from .reporting import today, transaction_conditions, entry_details
 from .ledger import get_scoped
@@ -24,6 +24,8 @@ class Read(BaseModel):
     kind: Literal['income', 'expense', 'transfer', 'card_payment'] | None = None
     account_id: UUID | None = None
     category_id: UUID | None = None
+    account_ids: list[UUID] | None = None
+    category_ids: list[UUID] | None = None
     amount: int | None = Field(default=None, strict=True, gt=0, le=100_000_000_000)
     month: str | None = Field(default=None, pattern=r'^\d{4}-\d{2}$')
     cursor: UUID | None = None
@@ -128,9 +130,12 @@ def read(db, c, raw, turn):
             str(data.account_id) if data.account_id else None,
             str(data.category_id) if data.category_id else None,
             data.q,
+            account_ids=[str(aid) for aid in data.account_ids] if data.account_ids else None,
+            category_ids=[str(cid) for cid in data.category_ids] if data.category_ids else None,
         )
         if data.amount is not None:
             conditions.append(Entry.amount == data.amount)
+        total_count = int(db.scalar(select(func.count(Entry.id)).where(*conditions)) or 0)
         if data.cursor:
             anchor = db.scalar(select(Entry).where(*conditions, Entry.id == str(data.cursor)))
             if not anchor:
@@ -144,14 +149,15 @@ def read(db, c, raw, turn):
             )
         rows = db.scalars(select(Entry).where(*conditions).order_by(Entry.occurred_on.desc(), Entry.created_at.desc(), Entry.id).limit(11)).all()
         items = entry_details(db, c.workspace_id, rows[:10])
-        total = len(rows)
+        has_more = len(rows) > 10
+        total = total_count
         context = dict(c.capture_context or {})
         previous = context.get('finance_search', {})
         ctx = dict(
             items=items,
             total=total,
-            has_more=total > 10,
-            next_cursor=rows[9].id if total > 10 else None,
+            has_more=has_more,
+            next_cursor=rows[9].id if has_more else None,
             filters={**data.model_dump(mode='json', exclude={'cursor', 'start', 'end'}), 'start': start.isoformat(), 'end': end.isoformat()},
             expires=now() + 900,
             turn=turn,
@@ -166,8 +172,8 @@ def read(db, c, raw, turn):
             unit='THB_satang',
             items=[dict(number=i + 1, **item) for i, item in enumerate(items)],
             matches_shown=len(items),
-            has_more=total > 10,
-            next_cursor=rows[9].id if total > 10 else None,
+            has_more=has_more,
+            next_cursor=rows[9].id if has_more else None,
             must_ask_user=total > 1 or ctx['ambiguous_turn'] == turn,
             start=start.isoformat(),
             end=end.isoformat(),

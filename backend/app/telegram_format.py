@@ -38,13 +38,12 @@ def escape_html(text: str) -> str:
 
 
 def strip_thought_blocks(text: str) -> str:
-    """Strip closed, orphan-closed, and trailing unclosed thinking/thought traces."""
+    """Strip closed, orphan-closed, and trailing unclosed thinking/thought traces safely."""
     if not text:
         return ''
-    cleaned = _THOUGHT_CLOSED_RE.sub('', text)
-    cleaned = _THOUGHT_ORPHAN_CLOSE_RE.sub('', cleaned)
-    cleaned = _THOUGHT_OPEN_RE.sub('', cleaned)
-    return cleaned
+    from .assistant_response import split_thought_blocks
+    visible, _thought = split_thought_blocks(text, streaming=True)
+    return _THOUGHT_OPEN_RE.sub('', visible)
 
 
 def strip_alt_code_block(text: str) -> str:
@@ -85,15 +84,22 @@ def md_to_telegram_html(text: str, strip_alt_code: bool = False) -> str:
     raw = _LINK_RE.sub(hold_link, raw)
 
     safe = escape_html(raw)
-    safe = _HEADING_RE.sub(r'<b>\1</b>', safe)
+    # Strip redundant bold markers inside markdown headings to prevent invalid <b><b>...</b></b>.
+    safe = _HEADING_RE.sub(lambda m: f"<b>{_BOLD_RE.sub(r'\1', m.group(1))}</b>", safe)
     safe = _BULLET_RE.sub('• ', safe)
-    safe = _BOLD_RE.sub(r'<b>\1</b>', safe)
-    safe = _STRIKE_RE.sub(r'<s>\1</s>', safe)
-    safe = _ITALIC_RE.sub(r'<i>\1</i>', safe)
+    # Match only non-overlapping inline spans (avoid invalid cross-nested HTML tags).
+    safe = _BOLD_RE.sub(lambda m: f'<b>{m.group(1)}</b>' if '<' not in m.group(1) and '>' not in m.group(1) else m.group(0), safe)
+    safe = _STRIKE_RE.sub(lambda m: f'<s>{m.group(1)}</s>' if '<' not in m.group(1) and '>' not in m.group(1) else m.group(0), safe)
+    safe = _ITALIC_RE.sub(lambda m: f'<i>{m.group(1)}</i>' if '<' not in m.group(1) and '>' not in m.group(1) else m.group(0), safe)
 
     for key, rendered in placeholders.items():
         safe = safe.replace(key, rendered)
     return safe
+
+
+def strip_html_tags(text: str) -> str:
+    """Convert Telegram HTML back to clean plain text for parse_mode=None fallback."""
+    return html.unescape(re.sub(r'</?(?:b|i|s|u|code|pre|a(?:\s+[^>]*)?)>', '', text or '', flags=re.IGNORECASE))
 
 
 def split_plain_chunks(text: str, limit: int = 3500) -> list[str]:
@@ -128,12 +134,19 @@ def split_plain_chunks(text: str, limit: int = 3500) -> list[str]:
 
 
 def render_html_chunk(text: str, strip_alt_code: bool = False, max_html: int = 4096) -> str:
-    """Render a chunk to Telegram HTML, falling back to escaped text if too large."""
+    """Render a chunk to Telegram HTML, falling back to entity-safe escaped text if too large."""
     rendered = md_to_telegram_html(text, strip_alt_code=strip_alt_code)
     if len(rendered) <= max_html:
         return rendered
     escaped = escape_html(strip_alt_code_block(text) if strip_alt_code else text)
-    return escaped[:max_html]
+    if len(escaped) <= max_html:
+        return escaped
+    truncated = escaped[:max_html]
+    # Avoid slicing in the middle of an HTML entity (e.g. &amp; -> &am).
+    amp = truncated.rfind('&')
+    if amp != -1 and ';' not in truncated[amp:]:
+        truncated = truncated[:amp]
+    return truncated
 
 
 def progress_bar(percent: int, width: int = 10) -> str:

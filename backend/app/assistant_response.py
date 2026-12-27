@@ -132,14 +132,19 @@ def split_thought_blocks(text: str, *, streaming: bool = False) -> tuple[str, st
 
     cleaned = _THOUGHT_PAIR_RE.sub(_collect, text)
 
-    # Handle template-prefilled orphan closing tag (e.g. Ollama pre-opened <think> so stream has "...reasoning...</think>Answer")
+    # Handle template-prefilled orphan closing tag ONLY when no closed thought pair preceded it
+    # (prevents stray/quoted </think> in visible prose from erasing preceding answer text).
+    had_closed_pair = bool(thoughts)
     first_open = _THOUGHT_OPEN_RE.search(cleaned)
     first_close = _THOUGHT_ORPHAN_CLOSE_RE.search(cleaned)
-    if first_close and (first_open is None or first_close.start() < first_open.start()):
+    if not had_closed_pair and first_close and (first_open is None or first_close.start() < first_open.start()):
         orphan_thought = cleaned[:first_close.start()]
         if orphan_thought:
             thoughts.append(orphan_thought)
         cleaned = cleaned[first_close.end():]
+        first_open = _THOUGHT_OPEN_RE.search(cleaned)
+    elif had_closed_pair and first_close:
+        cleaned = _THOUGHT_ORPHAN_CLOSE_RE.sub('', cleaned)
         first_open = _THOUGHT_OPEN_RE.search(cleaned)
 
     if first_open:
@@ -157,7 +162,7 @@ def split_thought_blocks(text: str, *, streaming: bool = False) -> tuple[str, st
             cleaned = cleaned[:-hold]
 
     visible_text = cleaned.lstrip() if streaming else cleaned.strip()
-    thought_text = '\n'.join(t.strip() for t in thoughts if t.strip()) if not streaming else ''.join(thoughts)
+    thought_text = '\n'.join(t.strip() for t in thoughts if t.strip()) if not streaming else ''.join(thoughts).lstrip()
     return visible_text, thought_text
 
 
@@ -281,123 +286,127 @@ def read_stream(response, job, deadline=None, allow_unknown_tools=False):
             emitted_thought = combined
             publish(job, 'thought', text=combined, snapshot=True)
 
-    for line in response.iter_lines():
-        from .chat_stop import check
-        check(job)
-        size += len(line.encode()) + 1
-        if size > MAX_RESPONSE_BYTES:
-            raise ValueError('Stream limit')
-        if time.monotonic() > limit_at:
-            raise AIRequestError('timeout', partial_text=visible(text))
-        if line.startswith('data:'):
-            fields.append(line[5:].lstrip())
-        elif line == '':
-            if not fields:
-                continue
-            raw = '\n'.join(fields)
-            fields = []
-            if raw == '[DONE]':
-                finished = True
-                break
-            data = json.loads(raw)
-            if not isinstance(data, dict) or 'error' in data:
-                raise ValueError('Invalid stream')
-            choices = data.get('choices', [])
-            if not isinstance(choices, list):
-                raise ValueError('Invalid choices')
-            if not choices:
-                continue
-            choice = choices[0]
-            if not isinstance(choice, dict):
-                raise ValueError('Invalid choice')
-            delta = choice.get('delta', {})
-            if not isinstance(delta, dict):
-                raise ValueError('Invalid delta')
-            thought_updated = False
-            for key in ('reasoning_content', 'reasoning'):
-                if delta.get(key) is not None:
-                    if not isinstance(delta[key], str):
+    import httpx
+    try:
+        for line in response.iter_lines():
+            from .chat_stop import check
+            check(job)
+            size += len(line.encode()) + 1
+            if size > MAX_RESPONSE_BYTES:
+                raise ValueError('Stream limit')
+            if time.monotonic() > limit_at:
+                raise AIRequestError('timeout', partial_text=visible(text))
+            if line.startswith('data:'):
+                fields.append(line[5:].lstrip())
+            elif line == '':
+                if not fields:
+                    continue
+                raw = '\n'.join(fields)
+                fields = []
+                if raw == '[DONE]':
+                    finished = True
+                    break
+                data = json.loads(raw)
+                if not isinstance(data, dict) or 'error' in data:
+                    raise ValueError('Invalid stream')
+                choices = data.get('choices', [])
+                if not isinstance(choices, list):
+                    raise ValueError('Invalid choices')
+                if not choices:
+                    continue
+                choice = choices[0]
+                if not isinstance(choice, dict):
+                    raise ValueError('Invalid choice')
+                delta = choice.get('delta', {})
+                if not isinstance(delta, dict):
+                    raise ValueError('Invalid delta')
+                thought_updated = False
+                for key in ('reasoning_content', 'reasoning'):
+                    if delta.get(key) is not None:
+                        if not isinstance(delta[key], str):
+                            raise ValueError('Invalid continuation')
+                        private[key] = private.get(key, '') + delta[key]
+                        private_size += len(delta[key].encode())
+                        if len(structured_thought) < MAX_THOUGHT_STREAM and delta[key]:
+                            structured_thought = (structured_thought + delta[key])[:MAX_THOUGHT_STREAM]
+                            thought_updated = True
+                if delta.get('reasoning_details') is not None:
+                    details = delta['reasoning_details']
+                    if not isinstance(details, list):
                         raise ValueError('Invalid continuation')
-                    private[key] = private.get(key, '') + delta[key]
-                    private_size += len(delta[key].encode())
-                    if len(structured_thought) < MAX_THOUGHT_STREAM and delta[key]:
-                        structured_thought = (structured_thought + delta[key])[:MAX_THOUGHT_STREAM]
+                    private.setdefault('reasoning_details', []).extend(details)
+                    private_size += len(json.dumps(details, ensure_ascii=False).encode())
+                    if len(private['reasoning_details']) > 1024:
+                        raise ValueError('Continuation limit')
+                    extracted = _extract_reasoning_details_text(details)
+                    if extracted and len(structured_thought) < MAX_THOUGHT_STREAM:
+                        structured_thought = (structured_thought + extracted)[:MAX_THOUGHT_STREAM]
                         thought_updated = True
-            if delta.get('reasoning_details') is not None:
-                details = delta['reasoning_details']
-                if not isinstance(details, list):
-                    raise ValueError('Invalid continuation')
-                private.setdefault('reasoning_details', []).extend(details)
-                private_size += len(json.dumps(details, ensure_ascii=False).encode())
-                if len(private['reasoning_details']) > 1024:
+                if private_size > MAX_PRIVATE_BYTES:
                     raise ValueError('Continuation limit')
-                extracted = _extract_reasoning_details_text(details)
-                if extracted and len(structured_thought) < MAX_THOUGHT_STREAM:
-                    structured_thought = (structured_thought + extracted)[:MAX_THOUGHT_STREAM]
-                    thought_updated = True
-            if private_size > MAX_PRIVATE_BYTES:
-                raise ValueError('Continuation limit')
-            if thought_updated:
-                _, inline_thought = split_thought_blocks(text, streaming=True)
-                emit_thought(inline_thought)
-            reason = choice.get('finish_reason')
-            if reason is not None:
-                if reason == 'length':
-                    raise AIRequestError('output_limit', partial_text=visible(text))
-                if reason not in ('stop', 'tool_calls'):
-                    raise ValueError('Incomplete completion')
-                finished = True
-            calls = delta.get('tool_calls') or []
-            if not isinstance(calls, list) or len(calls) > MAX_TOOL_CALLS:
-                raise ValueError('Too many tools')
-            for call in calls:
-                if not isinstance(call, dict):
-                    raise ValueError('Invalid tool')
-                index = call.get('index', 0)
-                if type(index) is not int or not 0 <= index < MAX_TOOL_CALLS or call.get('type') not in (None, '', 'function'):
-                    raise ValueError('Invalid tool')
-                entry = tools.setdefault(index, dict(type='function', id='', function=dict(name='', arguments='')))
-                if not tool_seen:
-                    tool_seen = True
-                    if emitted:
-                        emitted = ''
-                        publish(job, 'reset_draft')
-                if call.get('id'):
-                    if not isinstance(call['id'], str):
-                        raise ValueError('Invalid tool id')
-                    entry['id'] += call['id']
-                    if len(entry['id']) > 100:
-                        raise ValueError('Tool id limit')
-                fn = call.get('function', {})
-                if not isinstance(fn, dict):
-                    raise ValueError('Invalid function')
-                n = fn.get('name', '')
-                a = fn.get('arguments', '')
-                if not isinstance(n, str) or not isinstance(a, str):
-                    raise ValueError('Invalid arguments')
-                entry['function']['name'] += n
-                entry['function']['arguments'] += a
-                if len(entry['function']['name']) > 100 or len(entry['function']['arguments']) > 16000:
-                    raise ValueError('Tool limit')
-            part = delta.get('content')
-            if part is not None:
-                if not isinstance(part, str) or len(text) + len(part) > 16000:
-                    raise ValueError('Content limit')
-                text += part
-                if not tool_seen and not getattr(job, '_suppress_preview', False):
-                    shown, inline_thought = split_thought_blocks(text, streaming=True)
-                    if inline_thought:
-                        emit_thought(inline_thought)
-                    if shown.startswith(emitted) and len(shown) > len(emitted):
-                        chunk = shown[len(emitted):]
-                        emitted = shown
-                        publish(job, 'delta', text=chunk, snapshot=False)
-                    elif shown != emitted:
-                        emitted = shown
-                        if shown:
-                            publish(job, 'delta', text=shown, snapshot=True)
-                        else:
+                if thought_updated:
+                    _, inline_thought = split_thought_blocks(text, streaming=True)
+                    emit_thought(inline_thought)
+                reason = choice.get('finish_reason')
+                if reason is not None:
+                    if reason == 'length':
+                        raise AIRequestError('output_limit', partial_text=visible(text))
+                    if reason not in ('stop', 'tool_calls'):
+                        raise ValueError('Incomplete completion')
+                    finished = True
+                calls = delta.get('tool_calls') or []
+                if not isinstance(calls, list) or len(calls) > MAX_TOOL_CALLS:
+                    raise ValueError('Too many tools')
+                for call in calls:
+                    if not isinstance(call, dict):
+                        raise ValueError('Invalid tool')
+                    index = call.get('index', 0)
+                    if type(index) is not int or not 0 <= index < MAX_TOOL_CALLS or call.get('type') not in (None, '', 'function'):
+                        raise ValueError('Invalid tool')
+                    entry = tools.setdefault(index, dict(type='function', id='', function=dict(name='', arguments='')))
+                    if not tool_seen:
+                        tool_seen = True
+                        if emitted:
+                            emitted = ''
                             publish(job, 'reset_draft')
+                    if call.get('id'):
+                        if not isinstance(call['id'], str):
+                            raise ValueError('Invalid tool id')
+                        entry['id'] += call['id']
+                        if len(entry['id']) > 100:
+                            raise ValueError('Tool id limit')
+                    fn = call.get('function', {})
+                    if not isinstance(fn, dict):
+                        raise ValueError('Invalid function')
+                    n = fn.get('name', '')
+                    a = fn.get('arguments', '')
+                    if not isinstance(n, str) or not isinstance(a, str):
+                        raise ValueError('Invalid arguments')
+                    entry['function']['name'] += n
+                    entry['function']['arguments'] += a
+                    if len(entry['function']['name']) > 100 or len(entry['function']['arguments']) > 16000:
+                        raise ValueError('Tool limit')
+                part = delta.get('content')
+                if part is not None:
+                    if not isinstance(part, str) or len(text) + len(part) > 16000:
+                        raise ValueError('Content limit')
+                    text += part
+                    if not tool_seen and not getattr(job, '_suppress_preview', False):
+                        shown, inline_thought = split_thought_blocks(text, streaming=True)
+                        if inline_thought:
+                            emit_thought(inline_thought)
+                        if shown.startswith(emitted) and len(shown) > len(emitted):
+                            chunk = shown[len(emitted):]
+                            emitted = shown
+                            publish(job, 'delta', text=chunk, snapshot=False)
+                        elif shown != emitted:
+                            emitted = shown
+                            if shown:
+                                publish(job, 'delta', text=shown, snapshot=True)
+                            else:
+                                publish(job, 'reset_draft')
+    except httpx.TimeoutException:
+        raise AIRequestError('timeout', partial_text=visible(text)) from None
     if not finished:
         raise ValueError('Interrupted stream')
     # Flush any final held-back characters (e.g. a trailing literal "<") once stream completes cleanly.

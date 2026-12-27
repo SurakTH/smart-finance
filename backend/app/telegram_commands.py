@@ -14,6 +14,7 @@ from .models import (
     Membership,
     Proposal,
     RecurringOccurrence,
+    TelegramLink,
     Workspace,
 )
 from .reporting import monthly_report, period_summary, today, transaction_report
@@ -125,15 +126,19 @@ def render_balance(db, link) -> tuple[str, list[list[dict]]]:
     lines = [f'💰 <b>ยอดเงินคงเหลือ</b> · {ws_name}', '']
     lines.append(f'<b>สินทรัพย์</b> ({money_thb(total_assets)})')
     if assets:
-        for acc in assets:
-            lines.append(f'• {escape_html(acc["name"])}: <b>{money_thb(acc["balance"])}</b>')
+        for acc in assets[:25]:
+            lines.append(f'• {escape_html(acc["name"][:48])}: <b>{money_thb(acc["balance"])}</b>')
+        if len(assets) > 25:
+            lines.append(f'<i>… และอีก {len(assets) - 25} บัญชี (ยอดรวมคำนวณครบแล้ว)</i>')
     else:
         lines.append('• <i>ยังไม่มีบัญชีสินทรัพย์</i>')
 
     if liabilities:
         lines.extend(['', f'<b>หนี้สิน</b> ({money_thb(total_liab)})'])
-        for acc in liabilities:
-            lines.append(f'• {escape_html(acc["name"])}: <b>{money_thb(acc["balance"])}</b>')
+        for acc in liabilities[:15]:
+            lines.append(f'• {escape_html(acc["name"][:48])}: <b>{money_thb(acc["balance"])}</b>')
+        if len(liabilities) > 15:
+            lines.append(f'<i>… และอีก {len(liabilities) - 15} บัญชี</i>')
 
     lines.extend([
         '',
@@ -223,8 +228,9 @@ def render_budget(db, link) -> tuple[str, list[list[dict]]]:
             '',
         ])
         for item in rep['items'][:12]:
+            name_short = item['name'][:48] + ('…' if len(item['name']) > 48 else '')
             lines.append(
-                f'<b>{escape_html(item["name"])}</b>\n'
+                f'<b>{escape_html(name_short)}</b>\n'
                 f'{progress_bar(item["percent"])} · {money_thb(item["spent"])} / {money_thb(item["amount"])}'
             )
         if rep['unbudgeted_expense'] > 0:
@@ -259,9 +265,11 @@ def render_recent(db, link, page: int = 1) -> tuple[str, list[list[dict]]]:
             acc = ', '.join(a['name'] for a in item.get('accounts', []))
             meta = f'{cat} · {acc}' if acc else cat
             sign = '-' if item['kind'] == 'expense' else '+' if item['kind'] == 'income' else ''
+            desc_short = item['description'][:64] + ('…' if len(item['description']) > 64 else '')
+            meta_short = meta[:56] + ('…' if len(meta) > 56 else '')
             lines.append(
-                f'{icon} <b>{escape_html(item["description"])}</b>  {sign}{money_thb(item["amount"])}\n'
-                f'   <i>{item["occurred_on"]} · {escape_html(meta)}</i>'
+                f'{icon} <b>{escape_html(desc_short)}</b>  {sign}{money_thb(item["amount"])}\n'
+                f'   <i>{item["occurred_on"]} · {escape_html(meta_short)}</i>'
             )
 
     buttons: list[list[dict]] = []
@@ -474,9 +482,11 @@ def render_workspace_picker(db, link) -> tuple[str, list[list[dict]]]:
     ).scalars().all()
     lines = ['🔄 <b>เลือกพื้นที่ทำงาน (Workspace)</b>', '', 'แตะชื่อพื้นที่เพื่อสลับข้อมูลและห้องแชทค่ะ']
     buttons: list[list[dict]] = []
-    for ws in rows:
+    for ws in rows[:25]:
         prefix = '✅ ' if ws.id == link.workspace_id else '• '
         buttons.append([_nav_button(f'{prefix}{ws.name[:32]}', f'cb:ws:{ws.id}')])
+    if len(rows) > 25:
+        lines.append(f'<i>แสดง 25 จาก {len(rows)} พื้นที่ทำงาน</i>')
     buttons.append([_nav_button('◀ เมนูหลัก', 'cb:nav:menu')])
     return '\n'.join(lines), buttons
 
@@ -490,16 +500,22 @@ def switch_workspace(db, link, target_wid: str) -> tuple[str, str, list[list[dic
     if not ws or not db.get(Membership, (link.user_id, target_wid)):
         html_text, buttons = render_workspace_picker(db, link)
         return 'ไม่มีสิทธิ์เข้าถึงพื้นที่ทำงานนี้ค่ะ', html_text, buttons
-    link.workspace_id = ws.id
-    link.conversation_id = None
+    locked_link = db.scalar(
+        select(TelegramLink).where(TelegramLink.telegram_id == link.telegram_id).with_for_update()
+    )
+    if not locked_link:
+        html_text, buttons = render_workspace_picker(db, link)
+        return 'กรุณาเชื่อมต่อจากเว็บก่อนค่ะ', html_text, buttons
+    locked_link.workspace_id = ws.id
+    locked_link.conversation_id = None
     db.flush()
-    html_text, buttons = render_menu(db, link)
+    html_text, buttons = render_menu(db, locked_link)
     return f'สลับไปที่ {ws.name} แล้วค่ะ', html_text, buttons
 
 
-def stop_active_job(db, link, job_id: str | None = None) -> tuple[bool, str]:
+def stop_active_job(db, link, job_id: str | None = None, *, defer_signal: bool = False):
     if not link.conversation_id:
-        return False, 'ไม่มีงาน AI ที่กำลังทำงานอยู่ตอนนี้ค่ะ'
+        return (False, 'ไม่มีงาน AI ที่กำลังทำงานอยู่ตอนนี้ค่ะ', None) if defer_signal else (False, 'ไม่มีงาน AI ที่กำลังทำงานอยู่ตอนนี้ค่ะ')
     conditions = [
         Job.workspace_id == link.workspace_id,
         Job.user_id == link.user_id,
@@ -516,12 +532,39 @@ def stop_active_job(db, link, job_id: str | None = None) -> tuple[bool, str]:
         .limit(1)
     )
     if not job:
-        return False, 'ไม่มีงาน AI ที่กำลังทำงานอยู่ตอนนี้ค่ะ'
-    control = db.get(ChatGeneration, job.id)
+        return (False, 'ไม่มีงาน AI ที่กำลังทำงานอยู่ตอนนี้ค่ะ', None) if defer_signal else (False, 'ไม่มีงาน AI ที่กำลังทำงานอยู่ตอนนี้ค่ะ')
+    control = db.scalar(
+        select(ChatGeneration)
+        .where(ChatGeneration.job_id == job.id)
+        .with_for_update()
+    )
     if control:
         control.stop_requested = True
     db.flush()
+    # Immediately cancel queued (not-yet-started) jobs when workspace and job locks are free.
+    from sqlalchemy import text as sql_text
+    free_ws = db.scalar(select(Workspace.id).where(Workspace.id == link.workspace_id).with_for_update(skip_locked=True))
+    owns_job = db.bind.dialect.name != 'postgresql' or db.scalar(
+        sql_text('SELECT pg_try_advisory_xact_lock(hashtextextended(:id, 0))'), {'id': job.id}
+    )
+    queued = (
+        db.scalar(select(Job).where(Job.id == job.id, Job.status == 'pending').with_for_update(skip_locked=True))
+        if free_ws and owns_job
+        else None
+    )
+    if queued:
+        from .chat_stop import stopped_message
+        queued.status = 'cancelled'
+        queued.error = None
+        queued.payload = {}
+        stopped_message(db, link.workspace_id, link.conversation_id)
+    db.flush()
+    meta = (link.workspace_id, link.conversation_id, job.id)
+    if defer_signal:
+        return True, 'ส่งคำสั่งหยุด AI แล้วค่ะ', meta
     signal_stop(job.id)
+    from .worker import notify
+    notify(meta, 'stopping')
     return True, 'ส่งคำสั่งหยุด AI แล้วค่ะ'
 
 

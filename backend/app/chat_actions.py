@@ -199,6 +199,9 @@ def handle(db,c,user_id,text,review_message_id=None,allow_model_dialogue=False):
             from .schemas import RevisionInput
             revise(db,c.workspace_id,user_id,p['target'],RevisionInput(reason=p['reason'],idempotency_key=p['revision_key']))
             action.status='confirmed'
+            ctx_clean = dict(c.capture_context or {})
+            ctx_clean.pop('receipt_focus', None)
+            c.capture_context = ctx_clean
             db.flush()
             return 'กลับรายการ / ยกเลิกรายการเรียบร้อยแล้ว (เก็บประวัติ audit เดิมไว้ครบ)\n'+p['before']
         if p['target']:
@@ -208,7 +211,10 @@ def handle(db,c,user_id,text,review_message_id=None,allow_model_dialogue=False):
         if image_id:
             db.add(Proposal(workspace_id=c.workspace_id,source='ai_chat',description=p['transaction']['description'],amount=p['transaction']['amount'],kind=p['transaction']['kind'],status='confirmed',entry_id=entry_id,attachment_id=image_id,receipt=p.get('receipt')))
         action.status='confirmed'; action.entry_id=entry_id
-        c.capture_context={**(c.capture_context or {}),'last_entry_id':entry_id}
+        ctx_clean = dict(c.capture_context or {})
+        ctx_clean.pop('receipt_focus', None)
+        ctx_clean['last_entry_id'] = entry_id
+        c.capture_context = ctx_clean
         db.flush()
         return ('แก้ไขและเก็บประวัติเดิมเรียบร้อยแล้ว' if p['target'] else 'บันทึกรายการเรียบร้อยแล้ว')+'\n'+p['after']
     # Intercept malformed confirm/cancel commands (e.g. "ยืนยัน 5BF8DB72 แล้ว") while
@@ -351,7 +357,7 @@ def _apply_item_patch(db, wid, tx, patch):
     """Validate and apply inline quick-edit fields to a single draft transaction."""
     updated = dict(tx)
     if patch.get('description') is not None:
-        desc = patch['description'].strip()
+        desc = re.sub(r'[\x00-\x1f\x7f]+', ' ', patch['description']).strip()
         if not desc:
             raise HTTPException(422, 'กรุณาระบุรายละเอียดรายการ')
         updated['description'] = desc

@@ -78,22 +78,24 @@ def inline_schema(schema):
     return visit(schema)
 
 
+def _simplify_schema(value):
+    """Strip Pydantic title/default/nullable anyOf boilerplate across all tools to shrink prompt tokens."""
+    if isinstance(value, list):
+        return [_simplify_schema(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    if 'anyOf' in value:
+        choices = [v for v in value['anyOf'] if v != {'type': 'null'}]
+        if len(choices) == 1:
+            return _simplify_schema({**choices[0], **{k: v for k, v in value.items() if k != 'anyOf'}})
+    return {k: _simplify_schema(v) for k, v in value.items() if k not in ('title', 'default')}
+
+
 def draft_schema():
     """Clean prepare_transaction schema without legacy reply/chat distraction."""
     from .chat_dialogue import Suggestion
 
-    def simplify(value):
-        if isinstance(value, list):
-            return [simplify(v) for v in value]
-        if not isinstance(value, dict):
-            return value
-        if 'anyOf' in value:
-            choices = [v for v in value['anyOf'] if v != {'type': 'null'}]
-            if len(choices) == 1:
-                return simplify({**choices[0], **{k: v for k, v in value.items() if k != 'anyOf'}})
-        return {k: simplify(v) for k, v in value.items() if k not in ('title', 'default')}
-
-    schema = simplify(Suggestion.model_json_schema())
+    schema = _simplify_schema(Suggestion.model_json_schema())
     for model in [schema, *schema.get('$defs', {}).values()]:
         props = model.get('properties', {})
         props.pop('reply', None)
@@ -120,7 +122,10 @@ def draft_schema():
         order = (
             'intent', 'continue_draft', 'kind', 'description', 'amount', 'account',
             'category_choice', 'category', 'other_account', 'occurred_on',
-            'transactions', 'attachment_id', 'account_id', 'category_id', 'other_account_id',
+            'transactions', 'attachment_id',
+            'receipt_paid_satang', 'receipt_gross_satang', 'receipt_discount_satang',
+            'receipt_fee_satang', 'receipt_date_readable',
+            'account_id', 'category_id', 'other_account_id',
         )
         model['properties'] = {k: props[k] for k in order if k in props}
     return schema
@@ -186,6 +191,8 @@ def _cached_catalog(profile: str, active_key: tuple[str, ...], has_images: bool,
         fn = item['function']
         if fn['name'] == 'prepare_transaction':
             fn['parameters'] = draft_schema()
+        else:
+            fn['parameters'] = _simplify_schema(fn['parameters'])
         fn['parameters'] = inline_schema(fn['parameters'])
     result = _compact_strip(result)
     if not include_uuids:
@@ -354,7 +361,7 @@ def repair_seed(db, room, raw, problem):
         return None
 
 
-def merge_repair(raw, seed):
+def merge_repair(raw, seed, room=None):
     """A repair may be a patch; never clear verified fields with empty defaults."""
     value = json.loads(raw)
     if not isinstance(value, dict) or value.get('transactions') is not None:
@@ -370,7 +377,24 @@ def merge_repair(raw, seed):
         for field in ('category', 'category_id', 'other_account', 'other_account_id'):
             if field not in patch:
                 merged.pop(field, None)
-    return json.dumps({**merged, **patch, 'continue_draft': seed.get('continue_draft', False)}, ensure_ascii=False)
+    has_existing_draft = bool(
+        room is not None and (
+            ((room.capture_context or {}).get('ai_followup') or {}).get('draft')
+            or (room.capture_context or {}).get('review_action_id')
+        )
+    )
+    continue_val = bool(patch['continue_draft']) if ('continue_draft' in patch and has_existing_draft) else bool(seed.get('continue_draft'))
+    return json.dumps({**merged, **patch, 'continue_draft': continue_val}, ensure_ascii=False)
+
+
+_IMAGE_ONLY_FIELDS = (
+    'attachment_id',
+    'receipt_paid_satang',
+    'receipt_gross_satang',
+    'receipt_discount_satang',
+    'receipt_fee_satang',
+    'receipt_date_readable',
+)
 
 
 def without_image_fields(tools):
@@ -380,9 +404,10 @@ def without_image_fields(tools):
     def visit(value):
         if isinstance(value, dict):
             if isinstance(value.get('properties'), dict):
-                value['properties'].pop('attachment_id', None)
+                for field in _IMAGE_ONLY_FIELDS:
+                    value['properties'].pop(field, None)
             if isinstance(value.get('required'), list):
-                value['required'] = [x for x in value['required'] if x != 'attachment_id']
+                value['required'] = [x for x in value['required'] if x not in _IMAGE_ONLY_FIELDS]
             for child in value.values():
                 visit(child)
         elif isinstance(value, list):

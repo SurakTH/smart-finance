@@ -39,7 +39,7 @@ def entry_details(db,wid,entries):
     for row in values.values(): row['accounts'].sort(key=lambda a:(a['direction']!='out',a['name'],a['id']))
     return list(values.values())
 
-def transaction_conditions(db,wid,start=None,end=None,kind=None,account_id=None,category_id=None,q=''):
+def transaction_conditions(db,wid,start=None,end=None,kind=None,account_id=None,category_id=None,q='',account_ids=None,category_ids=None):
     if start and end and start>end: raise HTTPException(422,'วันเริ่มต้นต้องไม่เกินวันสิ้นสุด')
     if kind and kind not in KINDS: raise HTTPException(422,'ประเภทรายการไม่ถูกต้อง')
     conditions=[active_entry(wid),Entry.workspace_id==wid]
@@ -47,11 +47,14 @@ def transaction_conditions(db,wid,start=None,end=None,kind=None,account_id=None,
     if end: conditions.append(Entry.occurred_on<=end.isoformat())
     if kind: conditions.append(Entry.kind==kind)
     if q.strip(): conditions.append(func.lower(Entry.description).contains(q.strip().lower(),autoescape=True))
-    for aid,allowed in [(account_id,('asset','liability')),(category_id,('income','expense'))]:
-        if aid:
-            account=get_scoped(db,Account,wid,aid)
-            if account.kind not in allowed: raise HTTPException(422,'ชนิดตัวกรองบัญชีไม่ถูกต้อง')
-            conditions.append(select(Line.id).where(Line.workspace_id==wid,Line.entry_id==Entry.id,Line.account_id==aid).correlate(Entry).exists())
+    acc_filter = list(dict.fromkeys([*(account_ids or []), *([account_id] if account_id else [])]))
+    cat_filter = list(dict.fromkeys([*(category_ids or []), *([category_id] if category_id else [])]))
+    for ids,allowed in [(acc_filter,('asset','liability')),(cat_filter,('income','expense'))]:
+        if ids:
+            found = db.scalars(select(Account).where(Account.workspace_id==wid, Account.id.in_(ids))).all()
+            if len(found) != len(ids): raise HTTPException(404,'ไม่พบข้อมูล')
+            if any(account.kind not in allowed for account in found): raise HTTPException(422,'ชนิดตัวกรองบัญชีไม่ถูกต้อง')
+            conditions.append(select(Line.id).where(Line.workspace_id==wid,Line.entry_id==Entry.id,Line.account_id.in_(ids)).correlate(Entry).exists())
     return conditions
 
 
@@ -61,10 +64,12 @@ def transaction_report(db,wid,start=None,end=None,kind=None,account_id=None,cate
     rows=db.scalars(select(Entry).where(*conditions).order_by(Entry.occurred_on.desc(),Entry.created_at.desc(),Entry.id).offset((page-1)*page_size).limit(page_size)).all()
     return {'items':entry_details(db,wid,rows),'total':count,'income':int(income),'expense':int(expense),'page':page,'page_size':page_size,'start':start.isoformat() if start else None,'end':end.isoformat() if end else None}
 
-def period_summary(db,wid,start,end,account_id=None,category_id=None):
+def period_summary(db,wid,start,end,account_id=None,category_id=None,account_ids=None,category_ids=None):
     conditions=[active_entry(wid),Entry.workspace_id==wid,Entry.occurred_on>=start.isoformat(),Entry.occurred_on<=end.isoformat()]
-    for aid in (account_id,category_id):
-        if aid: conditions.append(select(Line.id).where(Line.workspace_id==wid,Line.entry_id==Entry.id,Line.account_id==aid).correlate(Entry).exists())
+    acc_filter = list(dict.fromkeys([*(account_ids or []), *([account_id] if account_id else [])]))
+    cat_filter = list(dict.fromkeys([*(category_ids or []), *([category_id] if category_id else [])]))
+    for ids in (acc_filter,cat_filter):
+        if ids: conditions.append(select(Line.id).where(Line.workspace_id==wid,Line.entry_id==Entry.id,Line.account_id.in_(ids)).correlate(Entry).exists())
     total,income,expense=db.execute(select(func.count(Entry.id),func.coalesce(func.sum(case((Entry.kind=='income',Entry.amount),else_=0)),0),func.coalesce(func.sum(case((Entry.kind=='expense',Entry.amount),else_=0)),0)).where(*conditions)).one()
     daily=[{'day':d,'income':int(i or 0),'expense':int(e or 0)} for d,i,e in db.execute(select(Entry.occurred_on,func.sum(case((Entry.kind=='income',Entry.amount),else_=0)),func.sum(case((Entry.kind=='expense',Entry.amount),else_=0))).where(*conditions).group_by(Entry.occurred_on).order_by(Entry.occurred_on))]
     grouped=db.execute(select(Account.id,Account.name,func.sum(Entry.amount),func.count(Entry.id)).join(Line,(Line.account_id==Account.id)&(Line.workspace_id==Account.workspace_id)).join(Entry,(Entry.id==Line.entry_id)&(Entry.workspace_id==Line.workspace_id)).where(*conditions,Entry.kind=='expense',Account.kind=='expense').group_by(Account.id,Account.name).order_by(func.sum(Entry.amount).desc(),Account.name)).all()
@@ -81,15 +86,15 @@ def monthly_report(db,wid,month):
     balances=account_balances(db,wid)
     return dict(current,month=month,previous=previous,balances=balances,net_worth=sum(a['balance'] for a in balances if a['kind']=='asset')-sum(a['balance'] for a in balances if a['kind']=='liability'),recent=transaction_report(db,wid,start,end,page_size=5)['items'])
 
-def insights_report(db, wid, start, end, account_id=None, category_id=None):
+def insights_report(db, wid, start, end, account_id=None, category_id=None, account_ids=None, category_ids=None):
     """Bounded aggregate report; no pagination sample or model-generated figures."""
     days = (end-start).days+1
     if not 1 <= days <= 366 or start.toordinal() <= days:
         raise HTTPException(422, 'เลือกช่วงวันเรียงตามลำดับ ไม่เกิน 366 วัน และมีช่วงก่อนหน้าให้เทียบ')
-    conditions = transaction_conditions(db,wid,start,end,account_id=account_id,category_id=category_id)
-    current = period_summary(db,wid,start,end,account_id,category_id)
+    conditions = transaction_conditions(db,wid,start,end,account_id=account_id,category_id=category_id,account_ids=account_ids,category_ids=category_ids)
+    current = period_summary(db,wid,start,end,account_id,category_id,account_ids=account_ids,category_ids=category_ids)
     previous_end = start-timedelta(days=1)
-    previous = period_summary(db,wid,start-timedelta(days=days),previous_end,account_id,category_id)
+    previous = period_summary(db,wid,start-timedelta(days=days),previous_end,account_id,category_id,account_ids=account_ids,category_ids=category_ids)
     expense_count = db.scalar(select(func.count(Entry.id)).where(*conditions,Entry.kind=='expense'))
     largest = db.scalars(select(Entry).where(*conditions,Entry.kind=='expense').order_by(Entry.amount.desc(),Entry.occurred_on.desc(),Entry.id).limit(5)).all()
     weekdays = [{'weekday':i,'expense':0,'days':0} for i in range(7)]

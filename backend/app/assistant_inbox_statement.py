@@ -114,8 +114,17 @@ def resolve_inbox_action(db, c, user_id, raw: str) -> str:
                 occ_date = item.occurred_on or (date.fromisoformat(occ.scheduled_on) if occ else None) or (date.fromisoformat(proposal.receipt['occurred_on']) if (proposal.receipt or {}).get('occurred_on') else today())
                 default_acc, default_cat = defaults(db, c.workspace_id, user_id, kind, desc)
                 wallet_kinds = ('asset', 'liability') if kind == 'expense' else ('asset',)
-                wallet = _resolve_account(db, c.workspace_id, item.account, item.account_id or (UUID(occ.account_id) if occ and occ.account_id else None), wallet_kinds) or default_acc
-                category = _resolve_account(db, c.workspace_id, item.category, item.category_id or (UUID(occ.category_id) if occ and occ.category_id else None), (kind,)) or default_cat
+                # Honor explicit user/model account or category name overrides before recurring defaults.
+                wallet = (
+                    _resolve_account(db, c.workspace_id, item.account, item.account_id, wallet_kinds)
+                    or (_resolve_account(db, c.workspace_id, None, UUID(occ.account_id), wallet_kinds) if occ and occ.account_id else None)
+                    or default_acc
+                )
+                category = (
+                    _resolve_account(db, c.workspace_id, item.category, item.category_id, (kind,))
+                    or (_resolve_account(db, c.workspace_id, None, UUID(occ.category_id), (kind,)) if occ and occ.category_id else None)
+                    or default_cat
+                )
                 if not wallet:
                     return f'ข้อเสนอ "{desc}" ยังไม่ได้เลือกบัญชีค่ะ ช่วยระบุชื่อบัญชีที่จะใช้ ยังไม่ได้บันทึก'
                 if not category:
@@ -143,17 +152,26 @@ def apply_inbox_action(db, c, user_id, action) -> str:
     db.scalar(select(Workspace).where(Workspace.id == c.workspace_id).with_for_update())
     p = action.payload
     steps = p.get('steps', [])
-    # Verify all proposals are still pending before any mutation.
+    # Verify all proposals are still pending and account/category labels match reviewed text before any mutation.
+    from .chat_actions import summary as tx_summary
     proposals = {}
     for step in steps:
         prop = db.scalar(select(Proposal).where(Proposal.id == step['proposal_id'], Proposal.workspace_id == c.workspace_id).with_for_update())
         if not prop or prop.status != 'pending':
             action.status = 'conflict'
             return 'ข้อเสนอใน AI Inbox บางรายการถูกจัดการไปแล้วค่ะ ยังไม่ทำรายการ กรุณาตรวจ Inbox ใหม่'
-        if step['action'] == 'confirm' and prop.attachment_id:
-            if db.scalar(select(Proposal.id).where(Proposal.workspace_id == c.workspace_id, Proposal.attachment_id == prop.attachment_id, Proposal.status == 'confirmed').limit(1)):
+        if step['action'] == 'confirm':
+            if prop.attachment_id:
+                if db.scalar(select(Proposal.id).where(Proposal.workspace_id == c.workspace_id, Proposal.attachment_id == prop.attachment_id, Proposal.status == 'confirmed').limit(1)):
+                    action.status = 'conflict'
+                    return 'รูปในข้อเสนอนี้ถูกบันทึกไปแล้วค่ะ ไม่บันทึกซ้ำ'
+            try:
+                if step.get('after') and tx_summary(db, c.workspace_id, step['transaction']) != step['after']:
+                    action.status = 'conflict'
+                    return 'ชื่อบัญชีหรือหมวดเปลี่ยนไปหลังทวนรายการค่ะ ยังไม่บันทึก กรุณาส่งคำขอใหม่'
+            except HTTPException:
                 action.status = 'conflict'
-                return 'รูปในข้อเสนอนี้ถูกบันทึกไปแล้วค่ะ ไม่บันทึกซ้ำ'
+                return 'บัญชีหรือหมวดของรายการนี้ไม่มีอยู่แล้วค่ะ ยังไม่บันทึก กรุณาส่งคำขอใหม่'
         proposals[step['proposal_id']] = prop
     confirmed_count = 0
     rejected_count = 0
@@ -183,8 +201,10 @@ def apply_inbox_action(db, c, user_id, action) -> str:
 
 
 def reconcile(db, room, job, raw: str) -> dict:
-    from .statement_imports import duplicate as check_dup, reconciliation as ledger_reconcile
-    from .assistant_preferences import defaults
+    from .statement_imports import reconciliation as ledger_reconcile
+    from .models import Line, StatementRow
+    from .reporting import active_entry
+    from .assistant_preferences import read as read_preferences
     try:
         q = StatementReconcileQuery.model_validate_json(raw)
         wid = room.workspace_id
@@ -204,18 +224,66 @@ def reconcile(db, room, job, raw: str) -> dict:
         account = get_scoped(db, Account, wid, batch.account_id)
         categories = {a.id: a.name for a in db.scalars(select(Account).where(Account.workspace_id == wid, Account.kind.in_(('income', 'expense'))))}
         rows = batch.rows or []
+        # Bulk-prefetch imported digests, active entries in date window, and user category rules (O(1) queries instead of ~2,500).
+        valid_rows = [r for r in rows if not r.get('error')]
+        digests = {r['digest'] for r in valid_rows if r.get('digest')}
+        imported_digests = set(
+            db.scalars(
+                select(StatementRow.digest).where(
+                    StatementRow.workspace_id == wid,
+                    StatementRow.account_id == batch.account_id,
+                    StatementRow.digest.in_(digests),
+                )
+            ).all()
+        ) if digests else set()
+        valid_dates = [r['occurred_on'] for r in rows if r.get('occurred_on')]
+        possible_keys: set[tuple[str, int, str, str]] = set()
+        if valid_dates:
+            min_date, max_date = min(valid_dates), max(valid_dates)
+            existing_rows = db.execute(
+                select(Entry.occurred_on, Entry.amount, Entry.kind, Entry.description)
+                .join(Line, (Line.entry_id == Entry.id) & (Line.workspace_id == Entry.workspace_id))
+                .where(
+                    Entry.workspace_id == wid,
+                    active_entry(wid),
+                    Line.account_id == batch.account_id,
+                    Entry.occurred_on >= min_date,
+                    Entry.occurred_on <= max_date,
+                )
+            ).all()
+            possible_keys = {(occ, int(amt), k, desc) for occ, amt, k, desc in existing_rows}
+        prefs = read_preferences(db, wid, room.user_id)
+        pref_rules = prefs.get('rules', []) if prefs.get('enabled') else []
+
+        def _suggest_pref_category(kind: str, description: str) -> str | None:
+            if not pref_rules:
+                return None
+            desc_cf = (description or '').casefold()
+            matched_ids = {
+                rule['category_id']
+                for rule in pref_rules
+                if rule.get('kind') == kind and rule.get('keyword') and rule['keyword'].casefold() in desc_cf and rule.get('category_id') in categories
+            }
+            if len(matched_ids) == 1:
+                return categories[next(iter(matched_ids))]
+            return None
+
         counts = dict(new=0, possible=0, imported=0, invalid=0)
         unmatched = []
         duplicates = []
         errors = []
-        valid_dates = []
         statement_in = 0
         statement_out = 0
         for row in rows:
-            status = check_dup(db, wid, batch.account_id, row)
+            if row.get('error'):
+                status = 'invalid'
+            elif row.get('digest') in imported_digests:
+                status = 'imported'
+            elif (row.get('occurred_on'), int(row.get('amount') or 0), row.get('kind'), row.get('description')) in possible_keys:
+                status = 'possible'
+            else:
+                status = 'new'
             counts[status] = counts.get(status, 0) + 1
-            if row.get('occurred_on'):
-                valid_dates.append(row['occurred_on'])
             if not row.get('error'):
                 if row.get('kind') == 'income':
                     statement_in += int(row.get('amount') or 0)
@@ -223,9 +291,7 @@ def reconcile(db, room, job, raw: str) -> dict:
                     statement_out += int(row.get('amount') or 0)
             suggested_cat_name = categories.get(row.get('category_id'))
             if not suggested_cat_name and not row.get('error'):
-                _, pref_cat = defaults(db, wid, room.user_id, row.get('kind', 'expense'), row.get('description', ''))
-                if pref_cat:
-                    suggested_cat_name = pref_cat.name
+                suggested_cat_name = _suggest_pref_category(row.get('kind', 'expense'), row.get('description', ''))
             summary_row = dict(
                 line=row.get('line'),
                 occurred_on=row.get('occurred_on'),

@@ -26,7 +26,7 @@ def has_read_amount(job):
                for key,value in dataset.get('facts', {}).items()):
             return True
     for (tool,_), result in (getattr(job, '_read_cache', None) or {}).items():
-        if tool != 'query_finance' or result.get('source') != 'ledger_backend':
+        if tool not in ('fetch_finance', 'query_finance') or result.get('source') != 'ledger_backend':
             continue
         if any(type(result.get(key)) is int for key in ('income','expense')):
             return True

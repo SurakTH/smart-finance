@@ -2,15 +2,15 @@
 import {useEffect,useRef,useState} from 'react';
 import {Plus,Target,ArrowUpRight,ArrowDownLeft,Pencil,Archive,History,X,RefreshCw,Check} from 'lucide-react';
 import {Button} from './ui/button';
+import {apiRequest} from '../lib/api';
+import {formatBaht as money, todayBangkok as today} from '../lib/format';
 type Goal={id:string;name:string;target:number;allocated:number;remaining:number;percent:number;due_on:string|null;days_remaining:number|null;status:string;archived:boolean;version:number};
 type Report={items:Goal[];target:number;allocated:number;remaining:number;reached:number};
 type Movement={id:string;signed_amount:number;note:string;occurred_on:string;created_at:number};
 type HistoryData={items:Movement[];total:number;page:number;page_size:number};
-const money=(n:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
-const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const day=(value:string)=>new Intl.DateTimeFormat('th-TH',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Bangkok'}).format(new Date(value+'T00:00:00+07:00'));
 const status:Record<string,string>={active:'กำลังไปถึงเป้า',reached:'ถึงเป้าแล้ว',overdue:'เลยวันที่ตั้งไว้',archived:'เก็บไว้แล้ว'};
-async function request<T>(url:string,method='GET',body?:object,signal?:AbortSignal):Promise<T>{const r=await fetch('/api'+url,{method,headers:{'X-SF-Request':'1',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal});const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(typeof data.detail==='string'?data.detail:'ทำรายการไม่สำเร็จ กรุณาตรวจข้อมูลแล้วลองใหม่');return data;}
+async function request<T>(url:string,method='GET',body?:object,signal?:AbortSignal):Promise<T>{return apiRequest<T>(url,{method,body,signal});}
 function satang(value:string){if(!/^\d{1,10}(\.\d{1,2})?$/.test(value.trim()))return null;const [a,b='']=value.trim().split('.');const n=Number(a)*100+Number(b.padEnd(2,'0'));return n>0&&n<=100_000_000_000?n:null;}
 export function GoalsPage({wid}:{wid:string}){
  const base=`/workspaces/${wid}/goals`;

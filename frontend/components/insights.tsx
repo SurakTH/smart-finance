@@ -3,13 +3,13 @@ import {useEffect,useState} from 'react';
 import Link from 'next/link';
 import {ArrowUpRight,ChevronRight,SlidersHorizontal,TrendingUp,Wallet,CalendarDays} from 'lucide-react';
 import {type ReportEntry} from './reports';
+import {apiRequest} from '../lib/api';
+import {formatBaht as money, todayBangkok as today} from '../lib/format';
 
 type Account={id:string;name:string;kind:string};
 type Period={start:string;end:string;income:number;expense:number;net:number;count:number;daily:{day:string;expense:number;income:number}[];categories:{id:string;name:string;amount:number;count:number}[];spending_accounts:{id:string;name:string;expense:number;count:number}[]};
 type Insights=Period&{previous:Period;days:number;expense_count:number;average_daily:number;average_transaction:number;active_days:number;monthly:{month:string;income:number;expense:number}[];weekdays:{weekday:number;expense:number;days:number}[];largest:ReportEntry[]};
-const money=(n:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
 const dateLabel=(d:string)=>new Intl.DateTimeFormat('th-TH',{day:'numeric',month:'short',year:'2-digit'}).format(new Date(d+'T12:00:00+07:00'));
-function today(){return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());}
 function offset(day:string,n:number){const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);}
 function presetRange(preset:string){
  const end=today(),monthStart=end.slice(0,7)+'-01';
@@ -37,7 +37,7 @@ export function InsightsPage({wid,accounts,refreshKey}:{wid:string;accounts:Acco
  const [preset,setPreset]=useState('month'),[range,setRange]=useState(()=>presetRange('month')),[account,setAccount]=useState(''),[category,setCategory]=useState(''),[filters,setFilters]=useState(false),[view,setView]=useState('overview'),[data,setData]=useState<Insights|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0);
  const valid=!!range.start&&!!range.end&&range.start<=range.end;
  useEffect(()=>{const controller=new AbortController();setData(null);setError('');if(!valid){setError('เลือกวันเริ่มต้นและสิ้นสุดให้ถูกต้อง');return;}const params=new URLSearchParams(range);if(account)params.set('account_id',account);if(category)params.set('category_id',category);
- fetch(`/api/workspaces/${wid}/insights?${params}`,{signal:controller.signal,cache:'no-store'}).then(async r=>{const body=await r.json();if(!r.ok)throw new Error(typeof body.detail==='string'?body.detail:'โหลดข้อมูลไม่สำเร็จ');return body as Insights;}).then(setData).catch(e=>{if(!controller.signal.aborted)setError(e.message);});return()=>controller.abort();},[wid,range.start,range.end,account,category,refreshKey,retry,valid]);
+ apiRequest<Insights>(`/workspaces/${wid}/insights?${params}`,{signal:controller.signal}).then(setData).catch(e=>{if(!controller.signal.aborted)setError((e as Error).message);});return()=>controller.abort();},[wid,range.start,range.end,account,category,refreshKey,retry,valid]);
  const link=(extra:Record<string,string>={})=>'/transactions?'+new URLSearchParams({...range,...(account?{account_id:account}:{}),...(category?{category_id:category}:{}),...extra});
  const top=data?.categories[0];
  const rankings=(kind:'category'|'account')=>{const rows=kind==='category'?data!.categories.map(c=>({...c,value:c.amount})):data!.spending_accounts.map(c=>({...c,value:c.expense}));return <div className="insight-ranking">{rows.length?(view==='overview'?rows.slice(0,5):rows).map((row,i)=><Link key={row.id} href={link({kind:'expense',[kind==='category'?'category_id':'account_id']:row.id})}><span className="rank-number">{i+1}</span><div><strong>{row.name}</strong><small>{row.count} รายการ · {data!.expense?Math.round(row.value/data!.expense*100):0}% ของรายจ่าย</small><div className="insight-track"><span style={{width:`${data!.expense?row.value/data!.expense*100:0}%`}}/></div></div><b>{money(row.value)}</b><ChevronRight size={16}/></Link>):<p className="report-empty">ยังไม่มีรายจ่ายในช่วงและตัวกรองนี้</p>}</div>;};

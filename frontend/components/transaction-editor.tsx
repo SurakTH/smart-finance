@@ -4,13 +4,14 @@ import {History,Pencil,X,ArrowRight,Undo2,ChevronLeft,ChevronRight} from 'lucide
 import {ExportButton} from './export-button';
 import {Button} from './ui/button';
 import type {ReportEntry} from './reports';
+import {apiRequest} from '../lib/api';
+import {formatBaht as money} from '../lib/format';
 type Account={id:string;name:string;kind:string};
 type Audit={id:string;original:ReportEntry;replacement:ReportEntry|null;reason:string;created_at:number;operation:string};
 type Detail=ReportEntry&{status:string;revision:Audit|null;previous:Audit|null};
 type HistoryResult={items:Audit[];total:number;page:number;page_size:number};
-const money=(n:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
 const labels:Record<string,string>={expense:'รายจ่าย',income:'รายรับ',transfer:'โอนเงิน',card_payment:'จ่ายบัตร',opening:'ยอดตั้งต้น'};
-async function request<T>(url:string,body?:object,signal?:AbortSignal):Promise<T>{const response=await fetch('/api'+url,{method:body?'POST':'GET',cache:'no-store',signal,headers:{'X-SF-Request':'1',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'ทำรายการไม่สำเร็จ กรุณาตรวจข้อมูลแล้วลองใหม่');return data;}
+async function request<T>(url:string,body?:object,signal?:AbortSignal):Promise<T>{return apiRequest<T>(url,{method:body?'POST':'GET',body,signal});}
 function Snapshot({entry,label,onOpen}:{entry:ReportEntry;label:string;onOpen?:(id:string)=>void}){return <div className="revision-snapshot"><small>{label} · {entry.occurred_on}</small><strong>{entry.description}</strong><span>{money(entry.amount)} · {entry.category?.name||labels[entry.kind]}</span><span>{entry.accounts.map(a=>a.name).join(' → ')}</span>{onOpen&&<button type="button" onClick={()=>onOpen(entry.id)}>เปิดรายการนี้ <ArrowRight size={14}/></button>}</div>;}
 function AuditCard({audit,onOpen}:{audit:Audit;onOpen?:(id:string)=>void}){return <article className="revision-card"><div className="revision-card-heading"><strong>{audit.operation==='correct'?'แก้ไขรายการ':'ยกเลิกรายการ'}</strong><time>{new Intl.DateTimeFormat('th-TH',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Bangkok'}).format(new Date(audit.created_at))}</time></div><p>เหตุผล: {audit.reason}</p><div className="revision-comparison"><Snapshot entry={audit.original} label="ต้นฉบับ" onOpen={onOpen}/>{audit.replacement?<Snapshot entry={audit.replacement} label="รายการทดแทน" onOpen={onOpen}/>:<div className="revision-snapshot reversed"><Undo2 size={20}/><strong>ยกเลิกแล้ว</strong><span>ไม่นับในยอดรายรับและรายจ่าย</span></div>}</div></article>;}
 

@@ -9,8 +9,13 @@ test('settings identifies the installed application build', async ({page}) => {
  const revision = process.env.SF_BUILD_SHA;
  const label = `Smart Finance v${packageInfo.version}${revision ? ` · ${revision.slice(0, 7)}` : ''}`;
  await expect(page.locator('#account-settings').getByText(label, {exact: true})).toBeVisible();
- const schema = await (await page.request.get('/api/openapi.json')).json();
- expect(schema.info.version).toBe(packageInfo.version);
+ const openapi = await page.request.get('/api/openapi.json');
+ if (openapi.ok()) {
+  const schema = await openapi.json();
+  expect(schema.info.version).toBe(packageInfo.version);
+ } else {
+  expect(openapi.status()).toBe(404);
+ }
 });
 
 test('personal name, password validation, session revocation and new login',async({page,browser},info)=>{

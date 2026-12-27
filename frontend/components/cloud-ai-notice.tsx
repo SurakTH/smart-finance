@@ -1,25 +1,27 @@
 "use client";
 
 import {useEffect, useState} from 'react';
+import {apiRequest} from '../lib/api';
 
 export function CloudAiNotice({base, inbox = false}: {base: string; inbox?: boolean}) {
  const [status, setStatus] = useState<boolean | null>(null);
 
  useEffect(() => {
   let request: AbortController | undefined;
+  let initial = true;
   async function load() {
    request?.abort();
    const next = new AbortController();
    request = next;
-   setStatus(null);
+   if (initial) {
+    setStatus(null);
+    initial = false;
+   }
    try {
-    const response = await fetch(`/api${base}/ai/processing-policy`, {signal: next.signal});
-    if (response.ok) {
-     const {cloud_enabled} = await response.json();
-     if (!next.signal.aborted) setStatus(cloud_enabled === true);
-    }
+    const {cloud_enabled} = await apiRequest<{cloud_enabled: boolean}>(`${base}/ai/processing-policy`, {signal: next.signal});
+    if (!next.signal.aborted) setStatus(cloud_enabled === true);
    } catch {
-    // Keep the unknown status if the policy could not be loaded.
+    // Keep last known or unknown status on transient error.
    }
   }
   void load();

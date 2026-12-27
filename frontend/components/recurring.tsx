@@ -4,16 +4,16 @@ import Link from 'next/link';
 import {Plus,Repeat2,CalendarDays,Pause,Play,Pencil,History,X,RefreshCw,ArrowUpRight,Inbox} from 'lucide-react';
 import {Button} from './ui/button';
 import type {ManagedAccount} from './services';
+import {apiRequest} from '../lib/api';
+import {formatBaht as money, todayBangkok as today} from '../lib/format';
 type Rule={id:string;description:string;amount:number;kind:string;account_id:string;category_id:string;frequency:string;start_on:string;next_on:string;end_on:string|null;paused:boolean;version:number;status:string};
 type Event={id:string;scheduled_on:string;status:string;description:string;kind:string;amount:number;entry_id:string|null};
 type HistoryData={items:Event[];total:number};
-const money=(n:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(n/100);
-const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const day=(v:string)=>new Intl.DateTimeFormat('th-TH',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Bangkok'}).format(new Date(v+'T00:00:00+07:00'));
 const frequencies:Record<string,string>={daily:'ทุกวัน',weekly:'ทุกสัปดาห์',monthly:'ทุกเดือน'};
 const statuses:Record<string,string>={active:'กำลังใช้อยู่',due:'ถึงกำหนดแล้ว',paused:'พักไว้',ended:'ครบรอบสุดท้ายแล้ว'};
 const eventStatuses:Record<string,string>={pending:'รอตรวจสอบ',confirmed:'ยืนยันลงบัญชีแล้ว',rejected:'ยกเลิกรอบนี้แล้ว'};
-async function request<T>(url:string,method='GET',body?:object,signal?:AbortSignal):Promise<T>{const r=await fetch('/api'+url,{method,headers:{'X-SF-Request':'1',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',signal});const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(typeof data.detail==='string'?data.detail:'ทำรายการไม่สำเร็จ กรุณาตรวจข้อมูลแล้วลองใหม่');return data;}
+async function request<T>(url:string,method='GET',body?:object,signal?:AbortSignal):Promise<T>{return apiRequest<T>(url,{method,body,signal});}
 function satang(v:string){if(!/^\d{1,10}(\.\d{1,2})?$/.test(v.trim()))return null;const [a,b='']=v.trim().split('.');const n=Number(a)*100+Number(b.padEnd(2,'0'));return n>0&&n<=100_000_000_000?n:null;}
 export function RecurringPage({wid,accounts,onGenerated}:{wid:string;accounts:ManagedAccount[];onGenerated:()=>Promise<void>}){
  const base=`/workspaces/${wid}/recurring`;

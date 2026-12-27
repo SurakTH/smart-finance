@@ -8,17 +8,28 @@ type InstallEvent=Event&{prompt:()=>Promise<void>;userChoice:Promise<{outcome:st
 declare global{interface Window{sfInstallPrompt?:InstallEvent}}
 export function PwaBoot(){
  const [waiting,setWaiting]=useState<ServiceWorker|null>(null);
+ const [updating,setUpdating]=useState(false);
  useEffect(()=>{
   const install=(event:Event)=>{event.preventDefault();window.sfInstallPrompt=event as InstallEvent;window.dispatchEvent(new Event('sf-install-ready'));};
   window.addEventListener('beforeinstallprompt',install);
   if('serviceWorker' in navigator&&window.isSecureContext)navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'}).then(reg=>{if(reg.waiting)setWaiting(reg.waiting);reg.addEventListener('updatefound',()=>{const worker=reg.installing;worker?.addEventListener('statechange',()=>{if(worker.state==='installed'&&navigator.serviceWorker.controller)setWaiting(reg.waiting);});});}).catch(()=>{});
   return()=>window.removeEventListener('beforeinstallprompt',install);
  },[]);
- return waiting?<div className="pwa-update" role="status">มีแอปรุ่นใหม่ <button onClick={()=>{navigator.serviceWorker.addEventListener('controllerchange',()=>window.location.reload(),{once:true});waiting.postMessage('SKIP_WAITING');}}>อัปเดตเมื่อพร้อม</button></div>:null;
+ return waiting?<div className="pwa-update" role="status">มีแอปรุ่นใหม่ <button disabled={updating} onClick={()=>{if(updating)return;setUpdating(true);navigator.serviceWorker.addEventListener('controllerchange',()=>window.location.reload(),{once:true});waiting.postMessage('SKIP_WAITING');}}>{updating?'กำลังอัปเดต…':'อัปเดตเมื่อพร้อม'}</button></div>:null;
 }
 export function PwaSettings({wid,name}:{wid:string;name:string}){
  const [ready,setReady]=useState(false),[installed,setInstalled]=useState(false),[saved,setSaved]=useState(false),[busy,setBusy]=useState(false),[password,setPassword]=useState(''),[repeat,setRepeat]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
- useEffect(()=>{setSaved(hasVault());setInstalled(matchMedia('(display-mode: standalone)').matches);const update=()=>setReady(!!window.sfInstallPrompt);update();window.addEventListener('sf-install-ready',update);return()=>window.removeEventListener('sf-install-ready',update);},[]);
+ useEffect(()=>{
+  const syncVault=()=>setSaved(hasVault());
+  syncVault();
+  setInstalled(matchMedia('(display-mode: standalone)').matches);
+  const update=()=>setReady(!!window.sfInstallPrompt);
+  update();
+  window.addEventListener('sf-install-ready',update);
+  window.addEventListener('sf-vault-cleared',syncVault);
+  window.addEventListener('storage',syncVault);
+  return()=>{window.removeEventListener('sf-install-ready',update);window.removeEventListener('sf-vault-cleared',syncVault);window.removeEventListener('storage',syncVault);};
+ },[]);
  async function save(){setError('');setNotice('');setBusy(true);try{
   if(!window.isSecureContext)throw new Error('ข้อมูลออฟไลน์ต้องใช้ HTTPS หรือ localhost');
   if(password!==repeat)throw new Error('รหัสออฟไลน์และการยืนยันไม่ตรงกัน');

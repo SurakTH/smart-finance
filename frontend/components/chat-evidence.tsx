@@ -1,8 +1,8 @@
 "use client";
 import Link from 'next/link';
 import {ArrowUpRight,ReceiptText} from 'lucide-react';
+import {formatBaht as money} from '../lib/format';
 export type Evidence={type:string;label:string;amount?:number;income?:number;expense?:number;date?:string;filters:Record<string,string>};
-const money=(v:number)=>new Intl.NumberFormat('th-TH',{style:'currency',currency:'THB'}).format(v/100);
 function hrefFor(item:Evidence,wid:string){
  const params=new URLSearchParams({...item.filters,workspace:wid});
  if(item.type==='budget')return '/budgets?'+params;

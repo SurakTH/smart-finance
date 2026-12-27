@@ -1,38 +1,41 @@
 "use client";
 import { useState, useEffect, useRef, useId } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { ArrowUpRight, ArrowDownLeft, ArrowLeftRight, ChevronLeft, ChevronRight, ChevronDown, CalendarDays, Search, X, SlidersHorizontal, Wallet, Sparkles } from "lucide-react";
 import { ExportButton } from "./export-button";
 import { TransactionEditor } from "./transaction-editor";
 import { Button } from "./ui/button";
+import { apiRequest } from "../lib/api";
 
 type Account = { id: string; name: string; kind: string; balance: number };
 export type ReportEntry = { id: string; kind: string; description: string; amount: number; occurred_on: string; accounts: {id:string;name:string;direction:string}[]; category: {id:string;name:string}|null };
 type Period = { start:string;end:string;income:number;expense:number;net:number;count:number;daily:{day:string;income:number;expense:number}[];categories:{id:string;name:string;amount:number;count:number}[];spending_accounts:{id:string;name:string;expense:number;count:number}[] };
 export type DashboardSummary = Period & {month:string;previous:Period;net_worth:number;balances:Account[];recent:ReportEntry[]};
 type Result = {items:ReportEntry[];total:number;income:number;expense:number;page:number;page_size:number};
-const money=(n:number)=>new Intl.NumberFormat("th-TH",{style:"currency",currency:"THB"}).format(n/100);
+import { formatBaht as money, todayBangkok as localToday } from "../lib/format";
 const months=["มกราคม","กุมภาพันธ์","มีนาคม","เมษายน","พฤษภาคม","มิถุนายน","กรกฎาคม","สิงหาคม","กันยายน","ตุลาคม","พฤศจิกายน","ธันวาคม"];
 const palette=["#c47b63","#759e96","#c3b178","#9b96b8","#90a36a","#c698a9"];
 const names:Record<string,string>={expense:"รายจ่าย",income:"รายรับ",transfer:"โอนเงิน",card_payment:"จ่ายบัตร",opening:"ยอดตั้งต้น"};
-function localToday(){return new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Bangkok",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());}
 function monthRange(month:string){const [y,m]=month.split("-").map(Number);return {start:month+"-01",end:month+"-"+new Date(y,m,0).getDate()};}
 function shifted(month:string,delta:number){const [y,m]=month.split("-").map(Number);const d=new Date(y,m-1+delta,1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;}
 function monthLabel(month:string){const [y,m]=month.split("-").map(Number);return months[m-1]+" "+(y+543);}
 function dayLabel(day:string){return new Intl.DateTimeFormat("th-TH",{weekday:"long",day:"numeric",month:"long",year:"numeric"}).format(new Date(day+"T12:00:00+07:00"));}
-async function read<T>(url:string,signal?:AbortSignal):Promise<T>{const response=await fetch("/api"+url,{cache:"no-store",signal});if(!response.ok){const body=await response.json().catch(()=>({}));throw new Error(typeof body.detail==="string"?body.detail:"โหลดข้อมูลไม่สำเร็จ กรุณาลองใหม่");}return response.json();}
+async function read<T>(url:string,signal?:AbortSignal):Promise<T>{return apiRequest<T>(url,{signal});}
 
 export function MonthPicker({value,onChange,disabled=false}:{value:string;onChange:(month:string)=>void;disabled?:boolean}){
- const dialog=useRef<HTMLDialogElement>(null);const title=useId();const [year,setYear]=useState(Number(value.slice(0,4)));
+ const dialog=useRef<HTMLDialogElement>(null);const trigger=useRef<HTMLButtonElement>(null);const title=useId();const [year,setYear]=useState(Number(value.slice(0,4)));
  const open=()=>{setYear(Number(value.slice(0,4)));dialog.current?.showModal();};
- const choose=(month:string)=>{onChange(month);dialog.current?.close();};
- return <div className="period-switcher"><button className="period-arrow" aria-label="เดือนก่อนหน้า" disabled={disabled||value==="0002-01"} onClick={()=>onChange(shifted(value,-1))}><ChevronLeft size={19}/></button><button className="period-current" disabled={disabled} onClick={open} aria-label="เลือกเดือน"><CalendarDays size={18}/><strong>{monthLabel(value)}</strong><ChevronDown size={15}/></button><button className="period-arrow" aria-label="เดือนถัดไป" disabled={disabled||value==="9998-12"} onClick={()=>onChange(shifted(value,1))}><ChevronRight size={19}/></button>
- <dialog ref={dialog} className="month-dialog" aria-labelledby={title}><div className="panel-heading"><h2 id={title}>เลือกเดือนที่อยากดู</h2><button className="icon-button" aria-label="ปิดตัวเลือกเดือน" onClick={()=>dialog.current?.close()}><X size={20}/></button></div><div className="year-navigation"><button className="icon-button" aria-label="ปีก่อนหน้า" disabled={year<=2} onClick={()=>setYear(year-1)}><ChevronLeft size={20}/></button><span>พ.ศ. {year+543}</span><button className="icon-button" aria-label="ปีถัดไป" disabled={year>=9998} onClick={()=>setYear(year+1)}><ChevronRight size={20}/></button></div><div className="month-grid">{months.map((name,index)=>{const v=`${String(year).padStart(4,"0")}-${String(index+1).padStart(2,"0")}`;return <button key={name} aria-pressed={value===v} onClick={()=>choose(v)}>{name}</button>;})}</div><button className="month-today" onClick={()=>choose(localToday().slice(0,7))}>กลับเดือนปัจจุบัน</button></dialog></div>;
+ const closeDialog=()=>{dialog.current?.close();trigger.current?.focus();};
+ const choose=(month:string)=>{onChange(month);closeDialog();};
+ return <div className="period-switcher"><button className="period-arrow" aria-label="เดือนก่อนหน้า" disabled={disabled||value==="0002-01"} onClick={()=>onChange(shifted(value,-1))}><ChevronLeft size={19}/></button><button ref={trigger} className="period-current" disabled={disabled} onClick={open} aria-label="เลือกเดือน"><CalendarDays size={18}/><strong>{monthLabel(value)}</strong><ChevronDown size={15}/></button><button className="period-arrow" aria-label="เดือนถัดไป" disabled={disabled||value==="9998-12"} onClick={()=>onChange(shifted(value,1))}><ChevronRight size={19}/></button>
+ <dialog ref={dialog} className="month-dialog" aria-labelledby={title} onClose={()=>trigger.current?.focus()}><div className="panel-heading"><h2 id={title}>เลือกเดือนที่อยากดู</h2><button className="icon-button" aria-label="ปิดตัวเลือกเดือน" onClick={closeDialog}><X size={20}/></button></div><div className="year-navigation"><button className="icon-button" aria-label="ปีก่อนหน้า" disabled={year<=2} onClick={()=>setYear(year-1)}><ChevronLeft size={20}/></button><span>พ.ศ. {year+543}</span><button className="icon-button" aria-label="ปีถัดไป" disabled={year>=9998} onClick={()=>setYear(year+1)}><ChevronRight size={20}/></button></div><div className="month-grid">{months.map((name,index)=>{const v=`${String(year).padStart(4,"0")}-${String(index+1).padStart(2,"0")}`;return <button key={name} aria-pressed={value===v} onClick={()=>choose(v)}>{name}</button>;})}</div><button className="month-today" onClick={()=>choose(localToday().slice(0,7))}>กลับเดือนปัจจุบัน</button></dialog></div>;
 }
 
 function LedgerRows({items,onSelect}:{items:ReportEntry[];onSelect?:(id:string)=>void}){
- const groups=Object.groupBy(items,item=>item.occurred_on);
- return <div className="ledger-groups">{Object.entries(groups).map(([day,rows])=><section key={day} className="ledger-day"><div className="ledger-day-heading"><h3>{dayLabel(day)}</h3><span>{rows!.length} รายการที่แสดง</span></div>{rows!.map(item=><div className={"transaction ledger-row "+item.kind} key={item.id}>{onSelect&&<button className="ledger-row-open" aria-label={"รายละเอียด "+item.description} onClick={()=>onSelect(item.id)}/>}<span className={"transaction-icon "+item.kind}>{item.kind==="expense"?<ArrowUpRight size={18}/>:item.kind==="income"?<ArrowDownLeft size={18}/>:<ArrowLeftRight size={18}/>}</span><div className="transaction-description"><strong>{item.description}</strong><small>{item.category?.name || names[item.kind]}<span className="row-separator">·</span>{item.accounts.map(a=>a.name).join(" → ")}</small></div><div className="ledger-amount"><strong className={item.kind==="expense"?"expense":item.kind==="income"?"income":""}>{item.kind==="expense"?"−":item.kind==="income"?"+":""}{money(item.amount)}</strong><span>{names[item.kind]}</span></div></div>)}</section>)}</div>;
+ const groups:Record<string,ReportEntry[]>={};
+ for(const item of items){(groups[item.occurred_on]??=[]).push(item);}
+ return <div className="ledger-groups">{Object.entries(groups).map(([day,rows])=><section key={day} className="ledger-day"><div className="ledger-day-heading"><h3>{dayLabel(day)}</h3><span>{rows.length} รายการที่แสดง</span></div>{rows.map(item=><div className={"transaction ledger-row "+item.kind} key={item.id}>{onSelect&&<button className="ledger-row-open" aria-label={"รายละเอียด "+item.description} onClick={()=>onSelect(item.id)}/>}<span className={"transaction-icon "+item.kind}>{item.kind==="expense"?<ArrowUpRight size={18}/>:item.kind==="income"?<ArrowDownLeft size={18}/>:<ArrowLeftRight size={18}/>}</span><div className="transaction-description"><strong>{item.description}</strong><small>{item.category?.name || names[item.kind]}<span className="row-separator">·</span>{item.accounts.map(a=>a.name).join(" → ")}</small></div><div className="ledger-amount"><strong className={item.kind==="expense"?"expense":item.kind==="income"?"income":""}>{item.kind==="expense"?"−":item.kind==="income"?"+":""}{money(item.amount)}</strong><span>{names[item.kind]}</span></div></div>)}</section>)}</div>;
 }
 
 function SpendingCurve({summary}:{summary:DashboardSummary}){
@@ -58,10 +61,12 @@ export function DashboardView({summary,month,onMonthChange}:{summary:DashboardSu
 }
 
 export function TransactionsExplorer({wid,accounts,refreshKey,onChanged}:{wid:string;accounts:Account[];refreshKey:number;onChanged:()=>void}){
+ const urlParams=useSearchParams();
+ const searchKey=urlParams.toString();
  const [selected,setSelected]=useState<string|null>(null);
  const initial=monthRange(localToday().slice(0,7));
  const [range,setRange]=useState(initial),[preset,setPreset]=useState("month"),[kind,setKind]=useState(""),[account,setAccount]=useState(""),[category,setCategory]=useState(""),[search,setSearch]=useState(""),[query,setQuery]=useState(""),[page,setPage]=useState(1),[expanded,setExpanded]=useState(false),[result,setResult]=useState<Result|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(false);
- useEffect(()=>{const params=new URLSearchParams(window.location.search);setSelected(params.get("entry_id"));setExpanded(params.get("export")==="1");const month=params.get("month");setRange(month&&/^\d{4}-(0[1-9]|1[0-2])$/.test(month)?monthRange(month):monthRange(localToday().slice(0,7)));setKind(params.get("kind")||"");setAccount(params.get("account_id")||"");setCategory(params.get("category_id")||"");const start=params.get("start"),end=params.get("end");if(start&&end&&/^\d{4}-\d{2}-\d{2}$/.test(start)&&/^\d{4}-\d{2}-\d{2}$/.test(end)){setRange({start,end});setPreset("custom");}else setPreset("month");setPage(1);setSearch("");setQuery("");},[wid]);
+ useEffect(()=>{const params=new URLSearchParams(searchKey);setSelected(params.get("entry_id"));setExpanded(params.get("export")==="1");const month=params.get("month");setRange(month&&/^\d{4}-(0[1-9]|1[0-2])$/.test(month)?monthRange(month):monthRange(localToday().slice(0,7)));setKind(params.get("kind")||"");setAccount(params.get("account_id")||"");setCategory(params.get("category_id")||"");const start=params.get("start"),end=params.get("end");if(start&&end&&/^\d{4}-\d{2}-\d{2}$/.test(start)&&/^\d{4}-\d{2}-\d{2}$/.test(end)){setRange({start,end});setPreset("custom");}else setPreset("month");setPage(1);setSearch("");setQuery("");},[wid,searchKey]);
  useEffect(()=>{const timer=setTimeout(()=>{setQuery(search);setPage(1);},300);return()=>clearTimeout(timer);},[search]);
  useEffect(()=>{if(!wid)return;const abort=new AbortController();setLoading(true);setError("");const params=new URLSearchParams({page:String(page),page_size:"30"});if(range.start)params.set("start",range.start);if(range.end)params.set("end",range.end);if(kind)params.set("kind",kind);if(account)params.set("account_id",account);if(category)params.set("category_id",category);if(query)params.set("q",query);
  read<Result>(`/workspaces/${wid}/transaction-report?${params}`,abort.signal).then(data=>{setResult(data);setLoading(false);}).catch(e=>{if(!abort.signal.aborted){setError(e.message);setLoading(false);}});return()=>abort.abort();},[wid,range.start,range.end,kind,account,category,query,page,refreshKey]);

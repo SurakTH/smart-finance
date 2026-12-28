@@ -1,5 +1,20 @@
 # Smart Finance releases
 
+## v0.3.5 — UI Polish: ChatDraftCard, 276px Sidebar, AI Inbox UX & Service Pinning
+
+### Included
+
+- **`ChatDraftCard` Fix & Polish:** Fixed the vertical 140px gap bug caused by `flex: 1 1 140px` inside a column flex container (`.draft-item-desc`), grouped date/amount/remove actions cleanly on the right with `tabular-nums`, added semantic badge colors (`expense`, `income`, `transfer`/`card_payment`), and added a row-height regression check in `frontend/e2e/upgrades-v03.spec.ts`.
+- **Consistent `276px` Sidebar:** Widened the finance sidebar (`.sidebar` / `.main`) from `216px` to `276px` to match the AI Chat history rail (`.chat-history`), eliminating cramped navigation labels and layout jump when switching views.
+- **`AI Inbox` UX Overhaul:** Added a compact split composer with a slip dropzone (desktop side-by-side layout; compact `54px` horizontal tap bar on mobile `<= 700px`), enabled page-level `Cmd+V` / `Ctrl+V` image pasting without focusing the textarea first, added `Cmd+Enter` / `Ctrl+Enter` submission, and fixed the floating search icon in the review filter bar (plus `.ai-clear-key` row alignment).
+- **Pinned Services (`/services`):** Added a Pin button on each service card (stored locally in `localStorage` under `sf-pinned-services-v1`, no DB migration) that moves pinned cards to a dedicated **ปักหมุดไว้** section at the top of the page. Updated the statement import card copy to reflect `CSV · XLSX · PDF`.
+- **Version Sync:** Bumped `backend/app/main.py`, `frontend/package.json`, and `frontend/package-lock.json` to `0.3.5`.
+
+### Install or upgrade
+
+- No backend logic, database migration, or `.env` changes compared to `v0.3.4`.
+- Prebuilt multi-arch (`linux/amd64` + `linux/arm64`) public images are tagged on GHCR as `:v0.3.5`, `:0.3.5`, and `:latest`.
+
 ## v0.3.4 — Standalone Docker Compose Guide, Env Hardening & Version Sync
 
 ### Included

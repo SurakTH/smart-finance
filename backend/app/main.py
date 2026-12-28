@@ -22,7 +22,7 @@ logger = logging.getLogger('smart_finance.api')
 
 app = FastAPI(
     title='Smart Finance',
-    version='0.3.4',
+    version='0.3.5',
     docs_url='/docs' if config.ENABLE_API_DOCS else None,
     openapi_url='/openapi.json' if config.ENABLE_API_DOCS else None,
     redoc_url=None,

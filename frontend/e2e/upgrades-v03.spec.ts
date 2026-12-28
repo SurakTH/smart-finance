@@ -83,6 +83,8 @@ test('ChatDraftCard supports batch item removal, inline quick-edit, and atomic c
   await expect(card).toBeVisible();
   await expect(card).toContainText(wallet.name);
   await expect(card).toContainText(cat.name);
+  const firstRowBox = await card.locator('.draft-card-items li').first().boundingBox();
+  expect(firstRowBox && firstRowBox.height > 20 && firstRowBox.height < 100).toBe(true);
 
   // Remove first batch item directly on the card.
   await card.getByRole('button', { name: 'ลบรายการที่ 1', exact: true }).click();

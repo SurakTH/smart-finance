@@ -247,14 +247,16 @@ export function ChatDraftCard({
      {pendingAction.items.slice(0,10).map((item,idx)=>{
       const meta=[item.account_name,item.category_name||item.other_account_name].filter(Boolean).join(' → ');
       return <li key={idx}>
-       <span className="draft-item-kind">{KIND_LABELS[item.kind]||item.kind}</span>
+       <span className="draft-item-kind" data-kind={item.kind}>{KIND_LABELS[item.kind]||item.kind}</span>
        <div className="draft-item-main">
         <span className="draft-item-desc">{item.description||'-'}</span>
         {meta&&<small className="draft-item-meta">{meta}</small>}
        </div>
-       {item.occurred_on&&<span className="draft-item-date">{item.occurred_on}</span>}
-       {item.amount_satang>0&&<strong className="draft-item-amount">{money(item.amount_satang)}</strong>}
-       {canRemoveBatch&&<button type="button" className="draft-item-remove" aria-label={`ลบรายการที่ ${idx+1}`} title="ลบรายการนี้" disabled={busy} onClick={()=>void removeBatchItem(idx)}><Trash2 size={15}/></button>}
+       <div className="draft-item-right">
+        {item.occurred_on&&<span className="draft-item-date">{item.occurred_on}</span>}
+        {item.amount_satang>0&&<strong className="draft-item-amount">{money(item.amount_satang)}</strong>}
+        {canRemoveBatch&&<button type="button" className="draft-item-remove" aria-label={`ลบรายการที่ ${idx+1}`} title="ลบรายการนี้" disabled={busy} onClick={()=>void removeBatchItem(idx)}><Trash2 size={15}/></button>}
+       </div>
       </li>;
      })}
     </ul>}
